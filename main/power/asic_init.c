@@ -97,6 +97,7 @@ uint8_t asic_initialize(GlobalState *GLOBAL_STATE, asic_init_mode_t mode, uint32
 
     GLOBAL_STATE->ASIC_initalized = true;
     uint8_t difficulty_power = calculate_effective_asic_difficulty(GLOBAL_STATE->POWER_MANAGEMENT_MODULE.expected_hashrate);
+    difficulty_power = (difficulty_power > 7) ? (difficulty_power - 7) : 0;
     ASIC_set_difficulty(GLOBAL_STATE, difficulty_power);
     
     if (stabilization_delay_ms > 0) {

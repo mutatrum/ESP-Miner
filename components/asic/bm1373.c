@@ -249,6 +249,15 @@ static uint8_t bm1373_extract_nonce_addr(uint32_t nonce_h)
                      ((nonce_h >> 16) & 0x0F));
 }
 
+// Reassemble the 9-bit core ID across nonce[31:25] (Core[6:0]),
+// nonce[23] (Core[8]), and nonce[20] (Core[7]).
+static uint16_t bm1373_extract_nonce_core_id(uint32_t nonce_h)
+{
+    return (uint16_t)(((nonce_h >> 15) & 0x100) |
+                      ((nonce_h >> 13) & 0x080) |
+                      ((nonce_h >> 25) & 0x07F));
+}
+
 float BM1373_send_hash_frequency(float target_freq)
 {
     uint8_t fb_divider, refdiv, postdiv1, postdiv2;
@@ -472,7 +481,9 @@ task_result * BM1373_process_work(GlobalState * GLOBAL_STATE)
                                   &result)) {
         return NULL;
     }
-    result.asic_nr = bm1373_extract_nonce_addr(ntohl(asic_result.job.nonce)) / address_stride;
+    uint32_t nonce_h = ntohl(asic_result.job.nonce);
+    result.asic_nr = bm1373_extract_nonce_addr(nonce_h) / address_stride;
+    result.core_id = bm1373_extract_nonce_core_id(nonce_h);
 
     return &result;
 }

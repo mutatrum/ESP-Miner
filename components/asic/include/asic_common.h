@@ -58,7 +58,7 @@ typedef struct task_result
     register_type_t register_type;
     uint8_t asic_nr;
     uint32_t value;
-    uint8_t core_id;
+    uint16_t core_id;
     uint8_t small_core_id;
     // ---- timestamp
     uint64_t timestamp_us;
@@ -87,5 +87,7 @@ double bm_serial_nonces_per_core(uint16_t addr_space, uint16_t max_addr_stride, 
 uint32_t calculate_bm_hcn(uint16_t addr_space, uint16_t max_addr_stride, double nonce_percent, float frequency_mhz, size_t asic_count, size_t cores);
 float calculate_bm_hcn_timeout_ms(uint32_t hcn, size_t small_cores, size_t cores, uint64_t version_size, float timeout_percent);
 float calculate_bm_timeout_ms(uint16_t addr_space, uint16_t max_addr_stride, float frequency_mhz, size_t asic_count, size_t small_cores, size_t cores, uint64_t version_size, float timeout_percent);
+void log_share_telemetry(uint8_t asic_nr, uint16_t core_id, uint8_t small_core_id, uint16_t max_cores, uint8_t max_small_cores);
+void log_share_telemetry_summary(uint16_t max_cores, uint8_t max_small_cores);
 
 #endif /* ASIC_COMMON_H_ */

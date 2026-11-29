@@ -417,3 +417,143 @@ void bm13xx_destroy_job_slots(asic_job_store_t *store)
         store->entries = NULL;
     }
 }
+
+#define MAX_TELEMETRY_CHIPS 8
+#define MAX_TELEMETRY_CORES 512
+
+// Map a column-ordered byte (bits 0..3 left column, 4..7 right column)
+// to Unicode Braille U+2800..U+28FF (dot 7 is at bit 6, not bit 3).
+static void mask_to_braille_utf8(uint8_t m, char out[4])
+{
+    uint8_t p = (m & 0x87) | ((m & 0x08) << 3) | ((m & 0x70) >> 1);
+    out[0] = (char)0xE2;
+    out[1] = (char)(0xA0 | (p >> 6));
+    out[2] = (char)(0x80 | (p & 0x3F));
+    out[3] = '\0';
+}
+
+typedef struct {
+    uint16_t mask;
+    uint16_t share_count;
+} core_telemetry_t;
+
+static core_telemetry_t seen_small_cores[MAX_TELEMETRY_CHIPS][MAX_TELEMETRY_CORES] = {0};
+static uint32_t processed_shares = 0;
+
+void log_share_telemetry(uint8_t asic_nr, uint16_t core_id, uint8_t small_core_id,
+                         uint16_t max_cores, uint8_t max_small_cores)
+{
+    if (asic_nr < MAX_TELEMETRY_CHIPS && core_id < MAX_TELEMETRY_CORES && small_core_id < 16) {
+        seen_small_cores[asic_nr][core_id].mask |= (uint16_t)(1U << small_core_id);
+        if (seen_small_cores[asic_nr][core_id].share_count < UINT16_MAX) {
+            seen_small_cores[asic_nr][core_id].share_count++;
+        }
+    }
+
+    processed_shares++;
+    if (processed_shares % 10000 == 0) {
+        log_share_telemetry_summary(max_cores, max_small_cores);
+    }
+}
+
+void log_share_telemetry_summary(uint16_t max_cores, uint8_t max_small_cores)
+{
+    int num_chars = (max_small_cores + 7) / 8;
+    if (num_chars < 1) {
+        num_chars = 1;
+    } else if (num_chars > 2) {
+        num_chars = 2;
+    }
+
+    ESP_LOGI("telemetry", "--- Small Core Telemetry Summary (%lu shares) ---", (unsigned long)processed_shares);
+    for (int chip = 0; chip < MAX_TELEMETRY_CHIPS; chip++) {
+        int active_cores = 0;
+        int active_small_cores = 0;
+        int highest_core = -1;
+        uint32_t chip_shares = 0;
+
+        for (int core = 0; core < MAX_TELEMETRY_CORES; core++) {
+            core_telemetry_t tel = seen_small_cores[chip][core];
+            if (tel.share_count > 0) {
+                active_cores++;
+                active_small_cores += __builtin_popcount(tel.mask);
+                highest_core = core;
+                chip_shares += tel.share_count;
+            }
+        }
+        if (active_cores == 0) {
+            continue;
+        }
+
+        int display_cores = (max_cores > 0 && max_cores <= MAX_TELEMETRY_CORES) ? max_cores : MAX_TELEMETRY_CORES;
+        if (highest_core + 1 > display_cores) {
+            display_cores = highest_core + 1;
+        }
+        int rows = (display_cores + 15) / 16;
+        if (rows * 16 > MAX_TELEMETRY_CORES) {
+            rows = MAX_TELEMETRY_CORES / 16;
+        }
+
+        ESP_LOGI("telemetry", "ASIC %d: active_cores=%d active_small_cores=%d shares=%lu (%d Braille char(s)/core, 'x'=0 shares):",
+                 chip, active_cores, active_small_cores, (unsigned long)chip_shares, num_chars);
+        for (int r = 0; r < rows; r++) {
+            char line_buf[256];
+            int offset = 0;
+            offset += snprintf(line_buf + offset, sizeof(line_buf) - offset, "  C%03d-%03d: ", r * 16, r * 16 + 15);
+            for (int c = 0; c < 16; c++) {
+                int core = r * 16 + c;
+                core_telemetry_t tel = seen_small_cores[chip][core];
+                if (tel.share_count > 0) {
+                    char lo[4];
+                    mask_to_braille_utf8((uint8_t)(tel.mask & 0xFF), lo);
+                    if (num_chars == 2) {
+                        char hi[4];
+                        mask_to_braille_utf8((uint8_t)((tel.mask >> 8) & 0xFF), hi);
+                        offset += snprintf(line_buf + offset, sizeof(line_buf) - offset, "%s%s ", lo, hi);
+                    } else {
+                        offset += snprintf(line_buf + offset, sizeof(line_buf) - offset, "%s ", lo);
+                    }
+                } else {
+                    if (num_chars == 2) {
+                        offset += snprintf(line_buf + offset, sizeof(line_buf) - offset, "xx ");
+                    } else {
+                        offset += snprintf(line_buf + offset, sizeof(line_buf) - offset, "x ");
+                    }
+                }
+            }
+            ESP_LOGI("telemetry", "%s", line_buf);
+        }
+
+        // Find the maximum count of small cores seen on any core with >= 150 shares
+        int max_seen = 0;
+        for (int core = 0; core < MAX_TELEMETRY_CORES; core++) {
+            core_telemetry_t tel = seen_small_cores[chip][core];
+            if (tel.share_count >= 150) {
+                int count = __builtin_popcount(tel.mask);
+                if (count > max_seen) {
+                    max_seen = count;
+                }
+            }
+        }
+
+        // Print any specific anomalies (cores with >= 150 shares but less than max_seen)
+        if (max_seen > 0) {
+            for (int core = 0; core < MAX_TELEMETRY_CORES; core++) {
+                core_telemetry_t tel = seen_small_cores[chip][core];
+                if (tel.share_count >= 150) {
+                    int count = __builtin_popcount(tel.mask);
+                    if (count < max_seen) {
+                        int low = 0;
+                        int high = 0;
+                        if (tel.mask != 0) {
+                            low = __builtin_ctz(tel.mask);
+                            high = 31 - __builtin_clz(tel.mask);
+                        }
+                        ESP_LOGW("telemetry", "  -> ASIC %d Core %d has only %d small cores (max is %d)! range %d-%d (mask 0x%04X, shares %u)",
+                                 chip, core, count, max_seen, low, high, tel.mask, tel.share_count);
+                    }
+                }
+            }
+        }
+    }
+}

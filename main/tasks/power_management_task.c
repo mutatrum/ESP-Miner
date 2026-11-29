@@ -271,6 +271,7 @@ void POWER_MANAGEMENT_task(void * pvParameters)
 
             ASIC_set_frequency(GLOBAL_STATE);
             uint8_t difficulty_power = calculate_effective_asic_difficulty(power_management->expected_hashrate);
+            difficulty_power = (difficulty_power > 7) ? (difficulty_power - 7) : 0;
             ASIC_set_difficulty(GLOBAL_STATE, difficulty_power);
             if (GLOBAL_STATE->create_jobs_task_handle != NULL) {
                 xTaskNotify(GLOBAL_STATE->create_jobs_task_handle, CREATE_JOBS_NOTIFY_REFRESH, eSetValueWithOverwrite);

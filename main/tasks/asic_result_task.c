@@ -76,9 +76,19 @@ void ASIC_result_task(void *pvParameters)
 
         double pool_diff = target_to_diff(job->pool_target);
 
-        // Log the ASIC response
-        ESP_LOGI(TAG, "ID: %s, ASIC nr: %d, Core: %d/%d, ver: %08" PRIX32 " Nonce %08" PRIX32 " diff %.1f of %g.",
-                 job->job_id, asic_result->asic_nr, asic_result->core_id, asic_result->small_core_id,
-                 asic_result->rolled_version, asic_result->nonce, nonce_diff, pool_diff);
+        // Log pool-worthy shares (per-nonce logging suppressed at probe ASIC difficulty)
+        if (is_share || is_block) {
+            ESP_LOGI(TAG, "ID: %s, ASIC nr: %d, Core: %u/%d, ver: %08" PRIX32 " Nonce %08" PRIX32 " diff %.1f of %g.",
+                     job->job_id, asic_result->asic_nr, asic_result->core_id, asic_result->small_core_id,
+                     asic_result->rolled_version, asic_result->nonce, nonce_diff, pool_diff);
+        }
+
+        uint16_t core_count = GLOBAL_STATE->DEVICE_CONFIG.family.asic.core_count;
+        uint16_t small_core_count = GLOBAL_STATE->DEVICE_CONFIG.family.asic.small_core_count;
+        uint8_t small_cores_per_core = (core_count > 0 && small_core_count >= core_count)
+                                       ? (uint8_t)(_next_power_of_two(small_core_count) / _next_power_of_two(core_count))
+                                       : 16;
+        log_share_telemetry(asic_result->asic_nr, asic_result->core_id, asic_result->small_core_id,
+                            core_count, small_cores_per_core);
     }
 }
