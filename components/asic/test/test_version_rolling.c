@@ -151,8 +151,10 @@ TEST_CASE("BM13xx response version bits reconstruct rolled block versions",
             TEST_ASSERT_EQUAL_HEX32(cases[c].expected_version, result->rolled_version);
             TEST_ASSERT_EQUAL_HEX32(cases[c].base_version, result->job.version);
             TEST_ASSERT_EQUAL_HEX32(0x0a4c049b, result->nonce);
-            TEST_ASSERT_EQUAL_UINT8(1, result->asic_nr);
-            TEST_ASSERT_EQUAL_UINT8(77, result->core_id);
+            uint8_t expected_asic_nr = (strcmp(driver->name, "BM1373") == 0) ? 0 : 1;
+            uint16_t expected_core_id = (strcmp(driver->name, "BM1373") == 0) ? 205 : 77;
+            TEST_ASSERT_EQUAL_UINT8(expected_asic_nr, result->asic_nr);
+            TEST_ASSERT_EQUAL_UINT16(expected_core_id, result->core_id);
             TEST_ASSERT_EQUAL_UINT8(3, result->small_core_id);
             /* ESP-IDF's Unity build does not enable the UINT64 assertions. */
             TEST_ASSERT_TRUE(result->timestamp_us == UINT64_C(123456789));
