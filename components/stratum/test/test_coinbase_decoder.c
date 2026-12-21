@@ -41,6 +41,39 @@ TEST_CASE("Varint decode FF format", "[coinbase_decoder]")
     TEST_ASSERT_EQUAL_INT(9, offset);
 }
 
+TEST_CASE("Varint encode round-trips with decode across all formats", "[coinbase_decoder]")
+{
+    const uint64_t values[] = {
+        0ULL, 1ULL, 0xFCULL,
+        0xFDULL, 0x1234ULL, 0xFFFFULL,
+        0x10000ULL, 0x12345678ULL, 0xFFFFFFFFULL,
+        0x100000000ULL, 0x0807060504030201ULL
+    };
+    const size_t expected_lens[] = { 1, 1, 1, 3, 3, 3, 5, 5, 5, 9, 9 };
+
+    for (size_t i = 0; i < sizeof(values) / sizeof(values[0]); i++) {
+        uint8_t buf[9];
+        size_t queried_len = coinbase_encode_varint(NULL, values[i]);
+        size_t written_len = coinbase_encode_varint(buf, values[i]);
+        TEST_ASSERT_EQUAL_UINT32(expected_lens[i], queried_len);
+        TEST_ASSERT_EQUAL_UINT32(expected_lens[i], written_len);
+
+        int offset = 0;
+        uint64_t decoded = coinbase_decode_varint(buf, written_len, &offset);
+        TEST_ASSERT_EQUAL_UINT64(values[i], decoded);
+        TEST_ASSERT_EQUAL_INT((int)written_len, offset);
+    }
+}
+
+TEST_CASE("Strict address decoder rejects worker suffixes and raw hex scripts", "[coinbase_decoder]")
+{
+    uint8_t script[MAX_SCRIPTPUBKEY_LEN];
+    TEST_ASSERT_EQUAL_UINT32(25, coinbase_decode_address_to_scriptpubkey("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", script, sizeof(script)));
+    TEST_ASSERT_EQUAL_UINT32(0, coinbase_decode_address_to_scriptpubkey("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa.worker1", script, sizeof(script)));
+    TEST_ASSERT_EQUAL_UINT32(0, coinbase_decode_address_to_scriptpubkey("0014751e76e8199196d454941c45d1b3a323f1433bd6", script, sizeof(script)));
+    TEST_ASSERT_EQUAL_UINT32(0, coinbase_decode_address_to_scriptpubkey(" 1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa", script, sizeof(script)));
+}
+
 TEST_CASE("Varint decode truncated buffer bounds checks", "[coinbase_decoder]")
 {
     int offset = 0;

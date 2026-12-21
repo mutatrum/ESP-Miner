@@ -51,3 +51,22 @@ void reverse_endianness_per_word(uint8_t data[32])
 
     memcpy(data, words, sizeof(words));
 }
+
+void reverse_bytes_32(const uint8_t src[32], uint8_t dest[32])
+{
+    uint32_t source[8];
+    uint32_t reversed[8];
+
+    memcpy(source, src, sizeof(source));
+
+    reversed[0] = __builtin_bswap32(source[7]);
+    reversed[1] = __builtin_bswap32(source[6]);
+    reversed[2] = __builtin_bswap32(source[5]);
+    reversed[3] = __builtin_bswap32(source[4]);
+    reversed[4] = __builtin_bswap32(source[3]);
+    reversed[5] = __builtin_bswap32(source[2]);
+    reversed[6] = __builtin_bswap32(source[1]);
+    reversed[7] = __builtin_bswap32(source[0]);
+
+    memcpy(dest, reversed, sizeof(reversed));
+}

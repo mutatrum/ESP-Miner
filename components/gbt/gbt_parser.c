@@ -18,17 +18,6 @@ enum {
     TX_KEY_TXID,
 };
 
-static void decode_txid_hex_to_internal_bin(const char *hex_str, uint8_t dest[32])
-{
-    // Bitcoin txid in JSON-RPC is big-endian display hex;
-    // internal SHA-256 / Merkle tree byte order is reversed (little-endian).
-    uint8_t tmp[32];
-    hex2bin(hex_str, tmp, 32);
-    for (int i = 0; i < 32; i++) {
-        dest[i] = tmp[31 - i];
-    }
-}
-
 static bool envelope_append(gbt_parser_t *parser, gbt_template_t *tmpl, char c)
 {
     if (!tmpl->envelope_buf || tmpl->envelope_len + 1 >= tmpl->envelope_cap) {
@@ -308,7 +297,8 @@ static void feed_tx_array_byte(gbt_parser_t *parser, gbt_template_t *tmpl, char 
                     if (parser->txid_hex_len == 64) {
                         uint8_t txid_bin[32];
                         parser->txid_hex_buf[64] = '\0';
-                        decode_txid_hex_to_internal_bin(parser->txid_hex_buf, txid_bin);
+                        hex2bin(parser->txid_hex_buf, txid_bin, sizeof(txid_bin));
+                        reverse_bytes_32(txid_bin, txid_bin);
                         if (coinbase_merkle_stream_push_txid(&tmpl->merkle_stream, txid_bin) != ESP_OK) {
                             parser->has_error = true;
                             strlcpy(parser->error_msg, "Merkle stream overflow", sizeof(parser->error_msg));

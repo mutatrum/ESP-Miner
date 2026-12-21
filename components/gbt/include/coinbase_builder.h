@@ -58,17 +58,6 @@ esp_err_t coinbase_build_tx(uint32_t height,
                             uint8_t coinbase_txid[32]);
 
 /**
- * Compute the initial Merkle tree and extract the Coinbase Merkle branch.
- * Stores up to MAX_MERKLE_BRANCHES hashes in merkle_path.
- */
-esp_err_t coinbase_compute_merkle_path(const uint8_t coinbase_txid[32],
-                                       const uint8_t *txid_hashes,
-                                       size_t tx_count,
-                                       uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
-                                       size_t *merkle_path_count,
-                                       uint8_t merkle_root[32]);
-
-/**
  * Streaming O(log N) Merkle branch accumulator for leaf 0 (coinbase).
  * Computes the coinbase Merkle branch incrementally as template txids arrive,
  * without storing the full list of transaction hashes.
@@ -101,25 +90,6 @@ esp_err_t coinbase_merkle_stream_push_txid(coinbase_merkle_stream_t *stream,
 void coinbase_merkle_stream_finish(coinbase_merkle_stream_t *stream,
                                    uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
                                    size_t *merkle_path_count);
-
-/**
- * Fast extranonce roll: updates Merkle root using the cached Coinbase Merkle branch (< 5 microseconds).
- */
-void coinbase_update_merkle_root(const uint8_t new_coinbase_txid[32],
-                                 const uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
-                                 size_t merkle_path_count,
-                                 uint8_t new_merkle_root[32]);
-
-/**
- * Serialize an 80-byte Bitcoin block header from canonical Bitcoin header byte order.
- */
-void coinbase_serialize_block_header(uint32_t version,
-                                    const uint8_t prev_block_hash[32],
-                                    const uint8_t merkle_root[32],
-                                    uint32_t ntime,
-                                    uint32_t nbits,
-                                    uint32_t nonce,
-                                    uint8_t header[80]);
 
 #ifdef __cplusplus
 }

@@ -56,6 +56,10 @@ void reverse_32bit_words(const uint8_t src[32], uint8_t dest[32]);
 
 void reverse_endianness_per_word(uint8_t data[32]);
 
+/* Reverses all 32 bytes (e.g. Bitcoin display hash <-> internal header order).
+ * Safe for unaligned and overlapping (in-place) buffers. */
+void reverse_bytes_32(const uint8_t src[32], uint8_t dest[32]);
+
 void prettyHex(unsigned char *buf, int len);
 
 void suffixString(uint64_t val, char * buf, size_t bufsiz, int sigdigits);

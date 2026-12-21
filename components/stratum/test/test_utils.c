@@ -188,6 +188,31 @@ TEST_CASE("reverse_endianness_per_word", "[utils]")
     }
 }
 
+TEST_CASE("reverse_bytes_32", "[utils]")
+{
+    uint8_t expected[32];
+    for (size_t i = 0; i < 32; i++) expected[i] = (uint8_t)(31 - i);
+
+    for (size_t offset = 8; offset < 16; offset++) {
+        _Alignas(8) uint8_t src[48];
+        _Alignas(8) uint8_t dst[48];
+        uint8_t expected_buf[48];
+        memset(src, 0xa5, sizeof(src));
+        memset(dst, 0x5a, sizeof(dst));
+        memset(expected_buf, 0x5a, sizeof(expected_buf));
+        for (size_t i = 0; i < 32; i++) src[offset + i] = (uint8_t)i;
+        memcpy(expected_buf + offset, expected, sizeof(expected));
+
+        // Out-of-place
+        reverse_bytes_32(src + offset, dst + offset);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(expected_buf, dst, sizeof(dst));
+
+        // In-place round-trip
+        reverse_bytes_32(dst + offset, dst + offset);
+        TEST_ASSERT_EQUAL_HEX8_ARRAY(src + offset, dst + offset, 32);
+    }
+}
+
 TEST_CASE("target_to_diff safety", "[utils]")
 {
     // 1. NULL pointer

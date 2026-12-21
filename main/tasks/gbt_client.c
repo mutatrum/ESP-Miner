@@ -20,6 +20,7 @@
 #include "yyjson.h"
 
 #include "coinbase_builder.h"
+#include "coinbase_decoder.h"
 #include "gbt_parser.h"
 #include "global_state.h"
 #include "miner_job.h"
@@ -70,15 +71,6 @@ static void format_rpc_url(char *dst, size_t dst_size, const char *url, uint16_t
     }
 }
 
-static void decode_display_hash_to_header_order(const char *hex_str, uint8_t dest[32])
-{
-    uint8_t tmp[32];
-    hex2bin(hex_str, tmp, sizeof(tmp));
-    for (size_t i = 0; i < 32; i++) {
-        dest[i] = tmp[31 - i];
-    }
-}
-
 static void gbt_stop_longpoll_task(void)
 {
     s_gbt_should_stop = true;
@@ -121,16 +113,12 @@ static esp_err_t http_write_all(esp_http_client_handle_t client, const char *buf
 
 static esp_err_t http_write_hex_bytes(esp_http_client_handle_t client, const uint8_t *data, size_t len)
 {
-    char hex_chunk[1024];
-    size_t chunk_bytes = sizeof(hex_chunk) / 2;
+    char hex_chunk[1025];
+    size_t chunk_bytes = (sizeof(hex_chunk) - 1) / 2;
 
     for (size_t pos = 0; pos < len; pos += chunk_bytes) {
         size_t to_write = (len - pos > chunk_bytes) ? chunk_bytes : (len - pos);
-        for (size_t i = 0; i < to_write; i++) {
-            uint8_t byte = data[pos + i];
-            hex_chunk[i * 2]     = "0123456789abcdef"[(byte >> 4) & 0x0f];
-            hex_chunk[i * 2 + 1] = "0123456789abcdef"[byte & 0x0f];
-        }
+        bin2hex(data + pos, to_write, hex_chunk, sizeof(hex_chunk));
         ESP_RETURN_ON_ERROR(http_write_all(client, hex_chunk, to_write * 2), TAG, "stream hex chunk");
     }
     return ESP_OK;
@@ -371,10 +359,10 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             return err;
         }
 
-        coinbase_update_merkle_root(coinbase_txid,
-                                    s_template.merkle_path,
-                                    s_template.merkle_path_count,
-                                    s_current_merkle_root);
+        calculate_merkle_root_hash(coinbase_txid,
+                                   (const uint8_t (*)[32])s_template.merkle_path,
+                                   (int)s_template.merkle_path_count,
+                                   s_current_merkle_root);
 
         // Notify long-poll task of new longpollid
         if (s_template.longpollid[0] != '\0') {
@@ -407,7 +395,8 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         target_job->extranonce2_len = 0;
 
         // Convert previousblockhash display hex (BE) to Bitcoin header byte order (LE)
-        decode_display_hash_to_header_order(s_template.previous_block_hash, target_job->prev_hash);
+        hex2bin(s_template.previous_block_hash, target_job->prev_hash, sizeof(target_job->prev_hash));
+        reverse_bytes_32(target_job->prev_hash, target_job->prev_hash);
 
         memcpy(target_job->merkle_root, s_current_merkle_root, 32);
         snprintf(target_job->job_id, sizeof(target_job->job_id), "gbt-%" PRIu32, s_template.height);
@@ -471,23 +460,7 @@ esp_err_t gbt_submit_block(GlobalState *gs,
     // Calculate tx count varint (1 coinbase + s_template.tx_count)
     uint8_t varint_buf[9];
     size_t total_txs = 1 + s_template.tx_count;
-    size_t varint_len = 0;
-    if (total_txs < 0xfd) {
-        varint_buf[0] = (uint8_t)total_txs;
-        varint_len = 1;
-    } else if (total_txs <= 0xffff) {
-        varint_buf[0] = 0xfd;
-        varint_buf[1] = total_txs & 0xff;
-        varint_buf[2] = (total_txs >> 8) & 0xff;
-        varint_len = 3;
-    } else {
-        varint_buf[0] = 0xfe;
-        varint_buf[1] = total_txs & 0xff;
-        varint_buf[2] = (total_txs >> 8) & 0xff;
-        varint_buf[3] = (total_txs >> 16) & 0xff;
-        varint_buf[4] = (total_txs >> 24) & 0xff;
-        varint_len = 5;
-    }
+    size_t varint_len = coinbase_encode_varint(varint_buf, total_txs);
 
     const char *prefix = "{\"jsonrpc\":\"1.0\",\"id\":\"submit\",\"method\":\"submitblock\",\"params\":[\"";
     const char *suffix = "\"]}";

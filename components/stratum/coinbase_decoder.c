@@ -63,6 +63,38 @@ uint64_t coinbase_decode_varint(const uint8_t *data, size_t data_len, int *offse
     }
 }
 
+size_t coinbase_encode_varint(uint8_t *buf, uint64_t val) {
+    if (val < 0xFD) {
+        if (buf) buf[0] = (uint8_t)val;
+        return 1;
+    }
+    if (val <= 0xFFFF) {
+        if (buf) {
+            buf[0] = 0xFD;
+            buf[1] = (uint8_t)(val & 0xFF);
+            buf[2] = (uint8_t)((val >> 8) & 0xFF);
+        }
+        return 3;
+    }
+    if (val <= 0xFFFFFFFFULL) {
+        if (buf) {
+            buf[0] = 0xFE;
+            buf[1] = (uint8_t)(val & 0xFF);
+            buf[2] = (uint8_t)((val >> 8) & 0xFF);
+            buf[3] = (uint8_t)((val >> 16) & 0xFF);
+            buf[4] = (uint8_t)((val >> 24) & 0xFF);
+        }
+        return 5;
+    }
+    if (buf) {
+        buf[0] = 0xFF;
+        for (int i = 0; i < 8; i++) {
+            buf[1 + i] = (uint8_t)((val >> (i * 8)) & 0xFF);
+        }
+    }
+    return 9;
+}
+
 void coinbase_decode_address_from_scriptpubkey(const uint8_t *script, size_t script_len, 
                                                 char *output, size_t output_len,
                                                 const char *bech32_hrp, bool is_testnet) {
@@ -218,20 +250,26 @@ static const char *coinbase_detect_bech32_hrp(const char *addr) {
     return NULL;
 }
 
-static size_t coinbase_decode_single_address_script(const char *candidate, size_t cand_len,
-                                                    uint8_t *script_out, size_t max_out) {
-    if (!candidate || cand_len < MIN_ADDRESS_LEN || cand_len > MAX_ADDRESS_LEN ||
-        !script_out || max_out < MAX_SCRIPTPUBKEY_LEN) {
+size_t coinbase_decode_address_to_scriptpubkey(const char *address, uint8_t *script_out, size_t max_out) {
+    if (!address || !script_out) {
+        return 0;
+    }
+    size_t addr_len = strlen(address);
+    if (addr_len < MIN_ADDRESS_LEN || addr_len > MAX_ADDRESS_LEN) {
+        return 0;
+    }
+
+    if (isspace((unsigned char)address[0]) || isspace((unsigned char)address[addr_len - 1])) {
         return 0;
     }
 
     // 1. Check Bech32 / Bech32m (P2WPKH, P2WSH, P2TR)
-    const char *hrp = coinbase_detect_bech32_hrp(candidate);
+    const char *hrp = coinbase_detect_bech32_hrp(address);
     if (hrp != NULL) {
         int witver = 0;
         uint8_t witprog[40];
         size_t witprog_len = 0;
-        if (segwit_addr_decode(&witver, witprog, &witprog_len, hrp, candidate)) {
+        if (segwit_addr_decode(&witver, witprog, &witprog_len, hrp, address)) {
             if (witver == 0) {
                 if (witprog_len == 20) {
                     // P2WPKH: OP_0 OP_PUSHDATA_20 <20 bytes> (22 bytes)
@@ -271,8 +309,8 @@ static size_t coinbase_decode_single_address_script(const char *candidate, size_
     ensure_base58_init();
     uint8_t b58bin[25];
     size_t binsz = sizeof(b58bin);
-    if (b58tobin(b58bin, &binsz, candidate, cand_len)) {
-        if (binsz == 25 && b58check(b58bin, 25, candidate, cand_len) >= 0) {
+    if (b58tobin(b58bin, &binsz, address, addr_len)) {
+        if (binsz == 25 && b58check(b58bin, 25, address, addr_len) >= 0) {
             uint8_t ver = b58bin[0];
             if (ver == 0x00 || ver == 0x6F) {
                 // P2PKH: OP_DUP OP_HASH160 OP_PUSHDATA_20 <20 bytes> OP_EQUALVERIFY OP_CHECKSIG (25 bytes)
@@ -294,6 +332,21 @@ static size_t coinbase_decode_single_address_script(const char *candidate, size_
                 return 23;
             }
         }
+    }
+
+    return 0;
+}
+
+static size_t coinbase_decode_single_address_script(const char *candidate, size_t cand_len,
+                                                    uint8_t *script_out, size_t max_out) {
+    if (!candidate || cand_len < MIN_ADDRESS_LEN || cand_len > MAX_ADDRESS_LEN ||
+        !script_out || max_out < MAX_SCRIPTPUBKEY_LEN) {
+        return 0;
+    }
+
+    size_t decoded_len = coinbase_decode_address_to_scriptpubkey(candidate, script_out, max_out);
+    if (decoded_len > 0) {
+        return decoded_len;
     }
 
     // 3. Check Direct Raw Hex scriptPubKey (e.g. 0014..., 5120..., 76a914...)

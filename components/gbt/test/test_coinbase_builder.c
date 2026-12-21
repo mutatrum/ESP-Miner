@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "unity.h"
 #include "coinbase_builder.h"
@@ -179,107 +180,57 @@ TEST_CASE("Coinbase full transaction construction", "[coinbase_builder]")
     TEST_ASSERT_NOT_EQUAL(0, memcmp(coinbase_txid, zero_hash, 32));
 }
 
-TEST_CASE("Coinbase Merkle root computation and fast rolling", "[coinbase_builder]")
+static void reference_compute_merkle_path(const uint8_t coinbase_txid[32],
+                                          const uint8_t *txid_hashes,
+                                          size_t tx_count,
+                                          uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
+                                          size_t *merkle_path_count,
+                                          uint8_t merkle_root[32])
 {
-    uint8_t coinbase_txid[32];
-    memset(coinbase_txid, 0x01, 32);
-
-    // Synthetic block with 3 transactions (coinbase + 2 txs)
-    uint8_t tx_hashes[2 * 32];
-    memset(tx_hashes, 0x02, 32);
-    memset(tx_hashes + 32, 0x03, 32);
-
-    uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32];
-    size_t merkle_path_count = 0;
-    uint8_t merkle_root1[32];
-
-    esp_err_t err = coinbase_compute_merkle_path(coinbase_txid, tx_hashes, 2,
-                                                merkle_path, &merkle_path_count,
-                                                merkle_root1);
-    TEST_ASSERT_EQUAL(ESP_OK, err);
-    TEST_ASSERT_TRUE(merkle_path_count > 0);
-
-    // Roll extranonce: update coinbase txid
-    uint8_t updated_coinbase_txid[32];
-    memset(updated_coinbase_txid, 0x05, 32);
-
-    uint8_t rolled_root[32];
-    coinbase_update_merkle_root(updated_coinbase_txid, merkle_path, merkle_path_count, rolled_root);
-
-    // Verify rolling matches recalculating from scratch
-    uint8_t scratch_root[32];
-    uint8_t dummy_path[COINBASE_MAX_MERKLE_BRANCHES][32];
-    size_t dummy_count = 0;
-    err = coinbase_compute_merkle_path(updated_coinbase_txid, tx_hashes, 2,
-                                      dummy_path, &dummy_count,
-                                      scratch_root);
-    TEST_ASSERT_EQUAL(ESP_OK, err);
-    TEST_ASSERT_EQUAL_MEMORY(scratch_root, rolled_root, 32);
-}
-
-TEST_CASE("Coinbase serialize block header matches mining_nonce_hash wire format", "[coinbase_builder]")
-{
-    asic_job_t job = { 0 };
-    job.version = 0x20000000;
-    job.ntime = 1713600000;
-    job.nbits = 0x17049b44;
-    uint32_t nonce = 0x12345678;
-
-    // Canonical Bitcoin header byte order (as stored in asic_job_t)
-    uint8_t canonical_prev[32];
-    uint8_t canonical_merkle[32];
-    for (int i = 0; i < 32; i++) {
-        canonical_prev[i] = (uint8_t)(i + 1);
-        canonical_merkle[i] = (uint8_t)(0x80 + i);
+    if (tx_count == 0) {
+        memcpy(merkle_root, coinbase_txid, 32);
+        *merkle_path_count = 0;
+        return;
     }
-    memcpy(job.prev_hash, canonical_prev, 32);
-    memcpy(job.merkle_root, canonical_merkle, 32);
 
-    uint8_t header[80];
-    coinbase_serialize_block_header(job.version,
-                                    job.prev_hash,
-                                    job.merkle_root,
-                                    job.ntime,
-                                    job.nbits,
-                                    nonce,
-                                    header);
+    size_t count = 1 + tx_count;
+    uint8_t *level = (uint8_t *)malloc(count * 32);
+    TEST_ASSERT_NOT_NULL(level);
 
-    // Verify 80-byte header matches asic_job_header()
-    uint8_t asic_header[80];
-    asic_job_header(&job, nonce, job.version, asic_header);
-    TEST_ASSERT_EQUAL_MEMORY(asic_header, header, 80);
+    memcpy(level, coinbase_txid, 32);
+    memcpy(level + 32, txid_hashes, tx_count * 32);
 
-    // Verify 0..3: version (LE)
-    uint32_t header_version = header[0] | (header[1] << 8) | (header[2] << 16) | (header[3] << 24);
-    TEST_ASSERT_EQUAL_HEX32(job.version, header_version);
+    size_t path_count = 0;
+    size_t index = 0;
 
-    // 4..35: prev_hash must match canonical_prev
-    TEST_ASSERT_EQUAL_MEMORY(canonical_prev, header + 4, 32);
+    while (count > 1) {
+        size_t sibling = (index ^ 1);
+        if (sibling >= count) {
+            sibling = count - 1;
+        }
+        memcpy(merkle_path[path_count++], level + sibling * 32, 32);
 
-    // 36..67: merkle_root must match canonical_merkle
-    TEST_ASSERT_EQUAL_MEMORY(canonical_merkle, header + 36, 32);
+        size_t next_count = 0;
+        for (size_t i = 0; i < count; i += 2) {
+            size_t left = i;
+            size_t right = (i + 1 < count) ? (i + 1) : i;
+            uint8_t pair[64];
+            memcpy(pair, level + left * 32, 32);
+            memcpy(pair + 32, level + right * 32, 32);
+            double_sha256_bin(pair, sizeof(pair), level + next_count * 32);
+            next_count++;
+        }
 
-    // 68..71: ntime (LE)
-    uint32_t header_ntime = header[68] | (header[69] << 8) | (header[70] << 16) | (header[71] << 24);
-    TEST_ASSERT_EQUAL_HEX32(job.ntime, header_ntime);
+        index /= 2;
+        count = next_count;
+    }
 
-    // 72..75: nbits (LE)
-    uint32_t header_nbits = header[72] | (header[73] << 8) | (header[74] << 16) | (header[75] << 24);
-    TEST_ASSERT_EQUAL_HEX32(job.nbits, header_nbits);
-
-    // 76..79: nonce (LE)
-    uint32_t header_nonce = header[76] | (header[77] << 8) | (header[78] << 16) | (header[79] << 24);
-    TEST_ASSERT_EQUAL_HEX32(nonce, header_nonce);
-
-    // Verify hash of header matches mining_nonce_hash evaluation
-    uint8_t hash_direct[32];
-    uint8_t hash_from_func[32];
-    double_sha256_bin(header, 80, hash_direct);
-    TEST_ASSERT_TRUE(mining_nonce_hash(&job, nonce, job.version, hash_from_func));
-    TEST_ASSERT_EQUAL_MEMORY(hash_direct, hash_from_func, 32);
+    memcpy(merkle_root, level, 32);
+    free(level);
+    *merkle_path_count = path_count;
 }
 
-TEST_CASE("Streaming Merkle branch matches batch coinbase_compute_merkle_path for N=0..65", "[coinbase_builder]")
+TEST_CASE("Streaming Merkle branch matches reference Merkle tree and calculate_merkle_root_hash for N=0..65", "[coinbase_builder]")
 {
     uint8_t coinbase_txid[32];
     for (int i = 0; i < 32; i++) {
@@ -297,8 +248,8 @@ TEST_CASE("Streaming Merkle branch matches batch coinbase_compute_merkle_path fo
         uint8_t batch_path[COINBASE_MAX_MERKLE_BRANCHES][32];
         size_t batch_path_count = 0;
         uint8_t batch_root[32];
-        TEST_ASSERT_EQUAL(ESP_OK, coinbase_compute_merkle_path(
-            coinbase_txid, tx_hashes, n, batch_path, &batch_path_count, batch_root));
+        reference_compute_merkle_path(coinbase_txid, tx_hashes, n,
+                                      batch_path, &batch_path_count, batch_root);
 
         coinbase_merkle_stream_t stream;
         coinbase_merkle_stream_init(&stream);
@@ -316,7 +267,8 @@ TEST_CASE("Streaming Merkle branch matches batch coinbase_compute_merkle_path fo
         }
 
         uint8_t stream_root[32];
-        coinbase_update_merkle_root(coinbase_txid, stream_path, stream_path_count, stream_root);
+        calculate_merkle_root_hash(coinbase_txid, (const uint8_t (*)[32])stream_path,
+                                   (int)stream_path_count, stream_root);
         TEST_ASSERT_EQUAL_MEMORY(batch_root, stream_root, 32);
     }
 }

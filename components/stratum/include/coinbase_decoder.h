@@ -27,6 +27,18 @@
 #define OP_CHECKSIG     0xac
 
 /**
+ * @brief Strictly decode a single Bitcoin address (P2PKH, P2SH, P2WPKH, P2WSH, P2TR)
+ *        into its canonical binary scriptPubKey bytes. Does not strip worker suffixes
+ *        or accept raw hex scripts.
+ *
+ * @param address Bitcoin address string (mainnet, testnet, or regtest)
+ * @param script_out Buffer to store binary scriptPubKey (min MAX_SCRIPTPUBKEY_LEN bytes)
+ * @param max_out Maximum capacity of script_out
+ * @return size_t Length of parsed scriptPubKey in bytes, or 0 if invalid
+ */
+size_t coinbase_decode_address_to_scriptpubkey(const char *address, uint8_t *script_out, size_t max_out);
+
+/**
  * @brief Convert user address string (address, address.worker, or hex script)
  *        into canonical binary scriptPubKey bytes.
  * 
@@ -62,6 +74,15 @@ int coinbase_parse_user_scriptpubkeys(const char *user,
  * @return Decoded varint value
  */
 uint64_t coinbase_decode_varint(const uint8_t *data, size_t data_len, int *offset);
+
+/**
+ * @brief Encode a uint64_t value as a Bitcoin CompactSize / varint.
+ *
+ * @param buf Output buffer (at least 9 bytes), or NULL to query encoded length only
+ * @param val Value to encode
+ * @return Number of bytes written (1, 3, 5, or 9)
+ */
+size_t coinbase_encode_varint(uint8_t *buf, uint64_t val);
 
 /**
  * @brief Decode Bitcoin address from scriptPubKey
