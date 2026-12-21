@@ -137,7 +137,7 @@ export class PoolComponent implements OnInit {
             stratumV2AuthorityPubkey: [pool.stratumV2AuthorityPubkey || '', [this.base58Validator()]],
             stratumV2RequireAuth: [pool.stratumV2RequireAuth == true],
             payoutAddress: [pool.payoutAddress || '', [this.bitcoinAddressValidator()]],
-            minerTag: [pool.minerTag || '', [Validators.maxLength(64)]]
+            minerTag: [pool.minerTag || '', [this.utf8MaxBytesValidator(64)]]
           });
         });
 
@@ -208,7 +208,7 @@ export class PoolComponent implements OnInit {
         stratumV2AuthorityPubkey: ['', [this.base58Validator()]],
         stratumV2RequireAuth: [false],
         payoutAddress: ['', [this.bitcoinAddressValidator()]],
-        minerTag: ['', [Validators.maxLength(64)]]
+        minerTag: ['', [this.utf8MaxBytesValidator(64)]]
       });
 
       this.poolsArray.push(poolGroup);
@@ -451,6 +451,15 @@ export class PoolComponent implements OnInit {
       if (!value) return null;
       const valid = /^(1[a-km-zA-HJ-NP-Z1-9]{25,34}|3[a-km-zA-HJ-NP-Z1-9]{25,34}|bc1[a-z0-9]{39,62}|tb1[a-z0-9]{39,62}|bcrt1[a-z0-9]{39,62})$/i.test(value);
       return valid ? null : { invalidBitcoinAddress: true };
+    };
+  }
+
+  private utf8MaxBytesValidator(maxBytes: number): ValidatorFn {
+    return (control: AbstractControl): ValidationErrors | null => {
+      const value = control.value;
+      if (!value) return null;
+      const byteLength = new TextEncoder().encode(value).length;
+      return byteLength <= maxBytes ? null : { utf8MaxBytes: { maxBytes, actualBytes: byteLength } };
     };
   }
 

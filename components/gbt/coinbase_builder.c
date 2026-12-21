@@ -50,15 +50,23 @@ static esp_err_t build_bip34_height_script(uint32_t height, uint8_t *height_scri
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (height == 0) {
+        height_script[0] = OP_0;
+        *height_script_len = 1;
+        return ESP_OK;
+    }
+    if (height <= 16) {
+        height_script[0] = (uint8_t)(OP_1 + height - 1);
+        *height_script_len = 1;
+        return ESP_OK;
+    }
+
     uint8_t encoded[5];
     size_t len = 0;
     uint32_t value = height;
     while (value > 0) {
         encoded[len++] = value & 0xff;
         value >>= 8;
-    }
-    if (len == 0) {
-        encoded[len++] = 0;
     }
     if (encoded[len - 1] & 0x80) {
         encoded[len++] = 0;

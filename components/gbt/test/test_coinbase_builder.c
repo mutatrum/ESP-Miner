@@ -273,3 +273,23 @@ TEST_CASE("Streaming Merkle branch matches reference Merkle tree and calculate_m
     }
 }
 
+TEST_CASE("BIP34 small heights 0..16 use minimal opcodes", "[coinbase_builder]")
+{
+    uint8_t scriptsig[COINBASE_MAX_SCRIPTSIG_LEN];
+    size_t len = 0;
+    const uint8_t en[4] = { 1, 2, 3, 4 };
+
+    TEST_ASSERT_EQUAL(ESP_OK, coinbase_build_scriptsig(0, en, sizeof(en), "/t/", scriptsig, &len));
+    TEST_ASSERT_EQUAL_HEX8(0x00, scriptsig[0]);
+
+    for (uint32_t h = 1; h <= 16; h++) {
+        TEST_ASSERT_EQUAL(ESP_OK, coinbase_build_scriptsig(h, en, sizeof(en), "/t/", scriptsig, &len));
+        TEST_ASSERT_EQUAL_HEX8((uint8_t)(0x51 + h - 1), scriptsig[0]);
+    }
+
+    // Height 17 uses 1-byte push: 0x01 0x11
+    TEST_ASSERT_EQUAL(ESP_OK, coinbase_build_scriptsig(17, en, sizeof(en), "/t/", scriptsig, &len));
+    TEST_ASSERT_EQUAL_HEX8(0x01, scriptsig[0]);
+    TEST_ASSERT_EQUAL_HEX8(0x11, scriptsig[1]);
+}
+

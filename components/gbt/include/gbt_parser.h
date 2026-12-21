@@ -11,7 +11,7 @@
 extern "C" {
 #endif
 
-#define GBT_MAX_RAW_TX_BYTES    (3800000)   // 3.8 MB buffer in PSRAM
+#define GBT_MAX_RAW_TX_BYTES    (4000000)   // 4 MB buffer in PSRAM (block weight bound)
 #define GBT_ENVELOPE_BUF_SIZE   (16384)     // 16 KB buffer for outer JSON envelope (without transactions)
 #define GBT_PREV_HASH_HEX_LEN   (65)
 #define GBT_COMMITMENT_HEX_LEN  (96)

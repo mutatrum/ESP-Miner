@@ -176,6 +176,9 @@
                   </label>
                   <div class="w-full md:w-10/12">
                     <input class="input-text" [id]="'minerTag_' + poolControl.get('id')?.value" formControlName="minerTag" type="text" placeholder="/AxeOS/" maxlength="64" />
+                    @if (poolControl.get('minerTag')?.hasError('utf8MaxBytes')) {
+                      <small class="text-red-500 block mt-1">Miner tag exceeds 64 UTF-8 bytes.</small>
+                    }
                   </div>
                 </div>
               }

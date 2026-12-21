@@ -6,7 +6,7 @@ ESP-Miner supports direct, self-sovereign solo mining directly against your own 
 
 ## Hardware & System Requirements
 
-- **Bitaxe Hardware:** Requires an ESP32-S3 model with **8MB PSRAM** (ESP32-S3-WROOM-1 N16R8), such as Bitaxe Ultra, Supra, Gamma, etc. Streaming real-world 4MB+ Bitcoin blocks requires ~3.8 MB of PSRAM.
+- **Bitaxe Hardware:** Requires an ESP32-S3 model with **8MB PSRAM** (ESP32-S3-WROOM-1 N16R8), such as Bitaxe Ultra, Supra, Gamma, etc. Streaming real-world 4MB Bitcoin blocks requires ~4 MB of PSRAM.
 - **Bitcoin Core Node:** Bitcoin Core v0.13.0 or higher, fully synchronized with the network.
 
 ---
@@ -38,6 +38,9 @@ rpcpassword=choose_a_strong_password
 
 > [!NOTE]
 > In Bitcoin Core, specifying `rpcbind` overrides default interface binding. If you specify your LAN IP, you must also explicitly specify `rpcbind=127.0.0.1` so local tools like `bitcoin-cli` continue to work.
+
+> [!IMPORTANT]
+> After editing `bitcoin.conf`, restart Bitcoin Core (`bitcoind` or Bitcoin-Qt) so the new RPC binding and credentials take effect. Restarting the Bitaxe does not reload Bitcoin Core's configuration.
 
 ---
 

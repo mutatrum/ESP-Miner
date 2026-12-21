@@ -1010,12 +1010,6 @@ components:
           enum: [SV1, SV2, GBT]
           examples:
             - "SV1"
-        payoutAddress:
-          type: string
-          description: Payout Bitcoin address for GBT solo mining coinbase
-        minerTag:
-          type: string
-          description: Optional custom miner tag in coinbase scriptSig (max 64 characters)
         stratumV2ChannelType:
           type: string
           description: SV2 channel type

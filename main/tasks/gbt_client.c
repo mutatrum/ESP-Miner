@@ -2,6 +2,8 @@
 
 #include <ctype.h>
 #include <inttypes.h>
+#include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -53,21 +55,49 @@ static char s_current_longpollid[GBT_LONGPOLLID_MAX_LEN] = { 0 };
 static uint16_t s_active_pool_idx = 0;
 static uint8_t s_slot_cursor = 0;
 
+static pthread_mutex_t s_template_mutex = PTHREAD_MUTEX_INITIALIZER;
+static atomic_bool s_gbt_running = false;
+
 static void format_rpc_url(char *dst, size_t dst_size, const char *url, uint16_t port)
 {
-    if (!url) {
-        dst[0] = '\0';
+    if (!url || dst_size == 0) {
+        if (dst_size > 0) dst[0] = '\0';
         return;
     }
+
     const char *scheme = "http://";
-    if (strncmp(url, "http://", 7) == 0 || strncmp(url, "https://", 8) == 0) {
-        scheme = "";
+    const char *rest = url;
+    if (strncmp(url, "http://", 7) == 0) {
+        scheme = "http://";
+        rest = url + 7;
+    } else if (strncmp(url, "https://", 8) == 0) {
+        scheme = "https://";
+        rest = url + 8;
     }
-    const char *colon = strrchr(url, ':');
-    if (colon && colon > url + 6) {
-        snprintf(dst, dst_size, "%s%s", scheme, url);
+
+    // Separate authority from path/query/fragment
+    const char *path = strpbrk(rest, "/?#");
+    size_t auth_len = path ? (size_t)(path - rest) : strlen(rest);
+    const char *path_str = path ? path : "";
+
+    // Check if authority already contains a port (handling IPv6 [addr]:port)
+    bool has_port = false;
+    if (auth_len > 0 && rest[0] == '[') {
+        const char *rb = memchr(rest, ']', auth_len);
+        if (rb && (size_t)(rb - rest + 1) < auth_len && rb[1] == ':') {
+            has_port = true;
+        }
     } else {
-        snprintf(dst, dst_size, "%s%s:%u", scheme, url, port > 0 ? port : 8332);
+        if (memchr(rest, ':', auth_len) != NULL) {
+            has_port = true;
+        }
+    }
+
+    if (has_port) {
+        snprintf(dst, dst_size, "%s%.*s%s", scheme, (int)auth_len, rest, path_str);
+    } else {
+        snprintf(dst, dst_size, "%s%.*s:%u%s", scheme, (int)auth_len, rest,
+                 port > 0 ? port : 8332, path_str);
     }
 }
 
@@ -198,6 +228,14 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         return ESP_ERR_INVALID_ARG;
     }
 
+    if (atomic_exchange(&s_gbt_running, true)) {
+        ESP_LOGW(TAG, "Another GBT session is already active; skipping pool %u", pool_idx);
+        POOL_set_connection_info(gs, pool_idx, "GBT: Session busy");
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    esp_err_t run_err = ESP_OK;
+    uint8_t *chunk = NULL;
     PoolConfig *pool = &gs->SYSTEM_MODULE.pools[pool_idx];
     s_active_pool_idx = pool_idx;
     s_gbt_task_handle = xTaskGetCurrentTaskHandle();
@@ -208,13 +246,20 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         ESP_LOGE(TAG, "Pool %u GBT payout address '%s' is INVALID. Aborting GBT.",
                  pool_idx, pool->payout_address ? pool->payout_address : "");
         POOL_set_connection_info(gs, pool_idx, "GBT: Invalid payout address");
-        return ESP_ERR_INVALID_ARG;
+        run_err = ESP_ERR_INVALID_ARG;
+        goto cleanup;
     }
 
     // Lazy initialization of GBT PSRAM buffers
-    ESP_RETURN_ON_ERROR(gbt_template_init(&s_template), TAG, "allocate GBT PSRAM buffers");
+    pthread_mutex_lock(&s_template_mutex);
+    run_err = gbt_template_init(&s_template);
+    pthread_mutex_unlock(&s_template_mutex);
+    if (run_err != ESP_OK) {
+        ESP_LOGE(TAG, "Failed to allocate GBT PSRAM buffers");
+        goto cleanup;
+    }
 
-    uint8_t *chunk = esp_psram_is_initialized()
+    chunk = esp_psram_is_initialized()
         ? (uint8_t *)heap_caps_malloc(GBT_HTTP_READ_CHUNK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
         : NULL;
     if (!chunk) {
@@ -223,7 +268,8 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
     if (!chunk) {
         ESP_LOGE(TAG, "Failed to allocate GBT HTTP read buffer");
         POOL_set_connection_info(gs, pool_idx, "GBT: Out of memory");
-        return ESP_ERR_NO_MEM;
+        run_err = ESP_ERR_NO_MEM;
+        goto cleanup;
     }
 
     // Spawn background long-poll task if not already running
@@ -240,8 +286,6 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
     ESP_LOGI(TAG, "Starting GBT mining against node %s (Payout: %s)", rpc_url, pool->payout_address);
 
     while (!stratum_reconnect_requested() && !s_gbt_should_stop) {
-        gbt_template_reset(&s_template);
-        gbt_parser_init(&parser);
         s_longpoll_interrupted = false;
 
         esp_http_client_config_t config = {
@@ -255,9 +299,8 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         if (!client) {
             ESP_LOGE(TAG, "Failed to init HTTP client");
             POOL_set_connection_info(gs, pool_idx, "GBT: Internal error");
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return ESP_FAIL;
+            run_err = ESP_FAIL;
+            goto cleanup;
         }
 
         if (pool->user && pool->user[0] != '\0') {
@@ -273,9 +316,8 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             ESP_LOGE(TAG, "Failed to open GBT POST request: %s", esp_err_to_name(err));
             POOL_set_connection_info(gs, pool_idx, "GBT: Connection failed");
             esp_http_client_cleanup(client);
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return err;
+            run_err = err;
+            goto cleanup;
         }
 
         http_write_all(client, gbt_req, strlen(gbt_req));
@@ -298,10 +340,14 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             ESP_LOGE(TAG, "GBT request failed with HTTP %d%s%s", status_code, r > 0 ? ": " : "", r > 0 ? err_buf : "");
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return ESP_FAIL;
+            run_err = ESP_FAIL;
+            goto cleanup;
         }
+
+        // Lock template & coinbase caches while streaming and rebuilding work
+        pthread_mutex_lock(&s_template_mutex);
+        gbt_template_reset(&s_template);
+        gbt_parser_init(&parser);
 
         // Stream JSON directly into the parser in 16 KB chunks
         int read_len = 0;
@@ -312,16 +358,20 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
                 break;
             }
         }
+        if (read_len < 0 && err == ESP_OK) {
+            ESP_LOGE(TAG, "HTTP read error while streaming GBT template (ret=%d)", read_len);
+            err = ESP_FAIL;
+        }
 
         esp_http_client_close(client);
         esp_http_client_cleanup(client);
 
-        if (err != ESP_OK || s_template.height == 0 || s_template.nbits == 0) {
+        if (err != ESP_OK || !parser.template_complete || s_template.height == 0 || s_template.nbits == 0) {
+            pthread_mutex_unlock(&s_template_mutex);
             ESP_LOGE(TAG, "Failed to stream complete GBT template");
             POOL_set_connection_info(gs, pool_idx, "GBT: Parse error");
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return ESP_FAIL;
+            run_err = ESP_FAIL;
+            goto cleanup;
         }
 
         int64_t elapsed_ms = (esp_timer_get_time() - fetch_start_us) / 1000;
@@ -353,10 +403,10 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
                                 &s_cached_coinbase_tx_len,
                                 coinbase_txid);
         if (err != ESP_OK) {
+            pthread_mutex_unlock(&s_template_mutex);
             ESP_LOGE(TAG, "Failed building coinbase tx");
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return err;
+            run_err = err;
+            goto cleanup;
         }
 
         calculate_merkle_root_hash(coinbase_txid,
@@ -364,22 +414,14 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
                                    (int)s_template.merkle_path_count,
                                    s_current_merkle_root);
 
-        // Notify long-poll task of new longpollid
-        if (s_template.longpollid[0] != '\0') {
-            strlcpy(s_current_longpollid, s_template.longpollid, sizeof(s_current_longpollid));
-            if (s_longpoll_task_handle) {
-                xTaskNotifyGive(s_longpoll_task_handle);
-            }
-        }
-
         // Activate job in per-pool ring buffer and notify create_jobs_task
         s_slot_cursor = (uint8_t)((s_slot_cursor + 1) % MINER_JOB_POOL_SIZE);
         miner_job_t *target_job = POOL_get_job_slot(gs, pool_idx, s_slot_cursor);
         if (!target_job) {
+            pthread_mutex_unlock(&s_template_mutex);
             ESP_LOGE(TAG, "Failed to obtain job slot for pool %u", pool_idx);
-            gbt_stop_longpoll_task();
-            free(chunk);
-            return ESP_FAIL;
+            run_err = ESP_FAIL;
+            goto cleanup;
         }
 
         target_job->type = JOB_TYPE_GBT;
@@ -401,16 +443,27 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         memcpy(target_job->merkle_root, s_current_merkle_root, 32);
         snprintf(target_job->job_id, sizeof(target_job->job_id), "gbt-%" PRIu32, s_template.height);
 
+        uint32_t tmpl_height = s_template.height;
+        if (s_template.longpollid[0] != '\0') {
+            strlcpy(s_current_longpollid, s_template.longpollid, sizeof(s_current_longpollid));
+        }
+        pthread_mutex_unlock(&s_template_mutex);
+
+        // Notify long-poll task of new longpollid
+        if (s_current_longpollid[0] != '\0' && s_longpoll_task_handle) {
+            xTaskNotifyGive(s_longpoll_task_handle);
+        }
+
         POOL_notify_work_received(gs, pool_idx);
         POOL_set_difficulty(gs, pool_idx, net_diff);
 
         char conn_info[64];
-        snprintf(conn_info, sizeof(conn_info), "GBT: Block %" PRIu32, s_template.height);
+        snprintf(conn_info, sizeof(conn_info), "GBT: Block %" PRIu32, tmpl_height);
         POOL_set_connection_info(gs, pool_idx, conn_info);
 
         bool is_active_pool = stratum_check_primary_handover(gs, pool_idx);
         if (is_active_pool) {
-            gs->block_height = (int)s_template.height;
+            gs->block_height = (int)tmpl_height;
             SYSTEM_notify_new_ntime(gs, target_job->ntime);
             if (gs->create_jobs_task_handle) {
                 xTaskNotify(gs->create_jobs_task_handle,
@@ -427,9 +480,11 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         }
     }
 
+cleanup:
     gbt_stop_longpoll_task();
     free(chunk);
-    return ESP_OK;
+    atomic_store(&s_gbt_running, false);
+    return run_err;
 }
 
 esp_err_t gbt_submit_block(GlobalState *gs,
@@ -443,6 +498,14 @@ esp_err_t gbt_submit_block(GlobalState *gs,
 
     PoolConfig *pool = &gs->SYSTEM_MODULE.pools[active_job->pool_id];
     if (!pool->url || pool->url[0] == '\0') {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    pthread_mutex_lock(&s_template_mutex);
+
+    if (memcmp(active_job->merkle_root, s_current_merkle_root, 32) != 0) {
+        pthread_mutex_unlock(&s_template_mutex);
+        ESP_LOGW(TAG, "Dropping stale GBT block submission (template refreshed)");
         return ESP_ERR_INVALID_STATE;
     }
 
@@ -476,6 +539,7 @@ esp_err_t gbt_submit_block(GlobalState *gs,
 
     esp_http_client_handle_t client = esp_http_client_init(&config);
     if (!client) {
+        pthread_mutex_unlock(&s_template_mutex);
         ESP_LOGE(TAG, "Failed to init HTTP client for submitblock");
         return ESP_FAIL;
     }
@@ -489,6 +553,7 @@ esp_err_t gbt_submit_block(GlobalState *gs,
 
     esp_err_t err = esp_http_client_open(client, content_length);
     if (err != ESP_OK) {
+        pthread_mutex_unlock(&s_template_mutex);
         ESP_LOGE(TAG, "Failed to open submitblock request: %s", esp_err_to_name(err));
         esp_http_client_cleanup(client);
         return err;
@@ -513,6 +578,7 @@ esp_err_t gbt_submit_block(GlobalState *gs,
 
     // 6. JSON suffix
     http_write_all(client, suffix, strlen(suffix));
+    pthread_mutex_unlock(&s_template_mutex);
 
     esp_http_client_fetch_headers(client);
     int status = esp_http_client_get_status_code(client);
@@ -524,18 +590,20 @@ esp_err_t gbt_submit_block(GlobalState *gs,
 
     ESP_LOGI(TAG, "submitblock response (HTTP %d): %s", status, response_buf);
 
-    if (resp_len > 0) {
+    if (status == 200 && resp_len > 0) {
         yyjson_doc *doc = yyjson_read(response_buf, (size_t)resp_len, 0);
         if (doc) {
             yyjson_val *root = yyjson_doc_get_root(doc);
-            yyjson_val *res = yyjson_obj_get(root, "result");
-            yyjson_val *err_item = yyjson_obj_get(root, "error");
-            if ((!res || yyjson_is_null(res)) && (!err_item || yyjson_is_null(err_item))) {
-                ESP_LOGI(TAG, "SUCCESS! BLOCK ACCEPTED BY BITCOIN NETWORK!");
-                POOL_notify_submitted_share(gs, active_job->pool_id);
-                POOL_notify_accepted_share(gs, active_job->pool_id);
-                yyjson_doc_free(doc);
-                return ESP_OK;
+            if (yyjson_is_obj(root)) {
+                yyjson_val *res = yyjson_obj_get(root, "result");
+                yyjson_val *err_item = yyjson_obj_get(root, "error");
+                if (res && yyjson_is_null(res) && (!err_item || yyjson_is_null(err_item))) {
+                    ESP_LOGI(TAG, "SUCCESS! BLOCK ACCEPTED BY BITCOIN NETWORK!");
+                    POOL_notify_submitted_share(gs, active_job->pool_id);
+                    POOL_notify_accepted_share(gs, active_job->pool_id);
+                    yyjson_doc_free(doc);
+                    return ESP_OK;
+                }
             }
             yyjson_doc_free(doc);
         }
