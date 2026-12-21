@@ -125,30 +125,21 @@ esp_err_t gbt_template_init(gbt_template_t *tmpl)
     if (tmpl->raw_tx_cap == 0) {
         tmpl->raw_tx_cap = GBT_MAX_RAW_TX_BYTES;
     }
-    if (tmpl->tx_cap == 0) {
-        tmpl->tx_cap = GBT_MAX_TX_COUNT;
-    }
     if (tmpl->envelope_cap == 0) {
         tmpl->envelope_cap = GBT_ENVELOPE_BUF_SIZE;
     }
 
     if (esp_psram_is_initialized()) {
         tmpl->raw_tx_data  = (uint8_t *)heap_caps_malloc(tmpl->raw_tx_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        tmpl->txid_hashes  = (uint8_t *)heap_caps_malloc(tmpl->tx_cap * 32, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        tmpl->tx_offsets   = (uint32_t *)heap_caps_malloc(tmpl->tx_cap * sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
-        tmpl->tx_lengths   = (uint32_t *)heap_caps_malloc(tmpl->tx_cap * sizeof(uint32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
         tmpl->envelope_buf = (char *)heap_caps_malloc(tmpl->envelope_cap, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
     }
 
-    if (!tmpl->raw_tx_data || !tmpl->txid_hashes || !tmpl->tx_offsets || !tmpl->tx_lengths || !tmpl->envelope_buf) {
+    if (!tmpl->raw_tx_data || !tmpl->envelope_buf) {
         if (!tmpl->raw_tx_data)  tmpl->raw_tx_data  = (uint8_t *)malloc(tmpl->raw_tx_cap);
-        if (!tmpl->txid_hashes)  tmpl->txid_hashes  = (uint8_t *)malloc(tmpl->tx_cap * 32);
-        if (!tmpl->tx_offsets)   tmpl->tx_offsets   = (uint32_t *)malloc(tmpl->tx_cap * sizeof(uint32_t));
-        if (!tmpl->tx_lengths)   tmpl->tx_lengths   = (uint32_t *)malloc(tmpl->tx_cap * sizeof(uint32_t));
         if (!tmpl->envelope_buf) tmpl->envelope_buf = (char *)malloc(tmpl->envelope_cap);
     }
 
-    if (!tmpl->raw_tx_data || !tmpl->txid_hashes || !tmpl->tx_offsets || !tmpl->tx_lengths || !tmpl->envelope_buf) {
+    if (!tmpl->raw_tx_data || !tmpl->envelope_buf) {
         ESP_LOGE(TAG, "Failed to allocate GBT PSRAM buffers (requested %zu bytes raw tx)", tmpl->raw_tx_cap);
         gbt_template_free(tmpl);
         return ESP_ERR_NO_MEM;
@@ -175,6 +166,8 @@ void gbt_template_reset(gbt_template_t *tmpl)
     tmpl->raw_tx_len = 0;
     tmpl->tx_count = 0;
     tmpl->envelope_len = 0;
+    tmpl->merkle_path_count = 0;
+    coinbase_merkle_stream_init(&tmpl->merkle_stream);
 }
 
 void gbt_template_free(gbt_template_t *tmpl)
@@ -182,19 +175,14 @@ void gbt_template_free(gbt_template_t *tmpl)
     if (!tmpl) return;
 
     free(tmpl->raw_tx_data);
-    free(tmpl->txid_hashes);
-    free(tmpl->tx_offsets);
-    free(tmpl->tx_lengths);
     free(tmpl->envelope_buf);
 
     tmpl->raw_tx_data = NULL;
-    tmpl->txid_hashes = NULL;
-    tmpl->tx_offsets = NULL;
-    tmpl->tx_lengths = NULL;
     tmpl->envelope_buf = NULL;
     tmpl->raw_tx_len = 0;
     tmpl->tx_count = 0;
     tmpl->envelope_len = 0;
+    tmpl->merkle_path_count = 0;
     tmpl->allocated = false;
 }
 
@@ -211,6 +199,7 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
     // Outside any transaction object: look for '{' (new tx) or ']' (end of transactions array)
     if (parser->tx_obj_depth == 0) {
         if (c == ']') {
+            coinbase_merkle_stream_finish(&tmpl->merkle_stream, tmpl->merkle_path, &tmpl->merkle_path_count);
             if (envelope_append(parser, tmpl, ']')) {
                 parser->bracket_depth--;
                 parser->mode = GBT_STREAM_OUTER;
@@ -219,7 +208,6 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
             parser->tx_obj_depth = 1;
             parser->tx_state = GBT_TX_SEEK_KEY;
             parser->active_tx_key = TX_KEY_NONE;
-            parser->current_tx_start_offset = tmpl->raw_tx_len;
         }
         return;
     }
@@ -232,9 +220,7 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
                 parser->tx_state = GBT_TX_READ_KEY;
             } else if (c == '}') {
                 parser->tx_obj_depth--;
-                if (parser->tx_obj_depth == 0 && tmpl->tx_count < tmpl->tx_cap) {
-                    tmpl->tx_offsets[tmpl->tx_count] = (uint32_t)parser->current_tx_start_offset;
-                    tmpl->tx_lengths[tmpl->tx_count] = (uint32_t)(tmpl->raw_tx_len - parser->current_tx_start_offset);
+                if (parser->tx_obj_depth == 0) {
                     tmpl->tx_count++;
                 }
             }
@@ -319,10 +305,14 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
             } else {
                 if (c == '"') {
                     parser->in_tx_txid = false;
-                    if (parser->txid_hex_len == 64 && tmpl->tx_count < tmpl->tx_cap) {
+                    if (parser->txid_hex_len == 64) {
+                        uint8_t txid_bin[32];
                         parser->txid_hex_buf[64] = '\0';
-                        decode_txid_hex_to_internal_bin(parser->txid_hex_buf,
-                                                        tmpl->txid_hashes + (tmpl->tx_count * 32));
+                        decode_txid_hex_to_internal_bin(parser->txid_hex_buf, txid_bin);
+                        if (coinbase_merkle_stream_push_txid(&tmpl->merkle_stream, txid_bin) != ESP_OK) {
+                            parser->has_error = true;
+                            strlcpy(parser->error_msg, "Merkle stream overflow", sizeof(parser->error_msg));
+                        }
                     }
                     parser->tx_state = GBT_TX_SEEK_KEY;
                 } else if (parser->txid_hex_len < 64 && isxdigit((unsigned char)c)) {
@@ -356,9 +346,7 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
                         }
                     } else if (c == '}') {
                         parser->tx_obj_depth--;
-                        if (parser->tx_obj_depth == 0 && tmpl->tx_count < tmpl->tx_cap) {
-                            tmpl->tx_offsets[tmpl->tx_count] = (uint32_t)parser->current_tx_start_offset;
-                            tmpl->tx_lengths[tmpl->tx_count] = (uint32_t)(tmpl->raw_tx_len - parser->current_tx_start_offset);
+                        if (parser->tx_obj_depth == 0) {
                             tmpl->tx_count++;
                         }
                         parser->tx_state = GBT_TX_SEEK_KEY;

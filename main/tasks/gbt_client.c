@@ -38,8 +38,6 @@ static const char *TAG = "gbt_client";
 static gbt_template_t s_template = { 0 };
 static uint8_t s_cached_coinbase_tx[COINBASE_MAX_TX_LEN];
 static size_t s_cached_coinbase_tx_len = 0;
-static uint8_t s_cached_merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32];
-static size_t s_cached_merkle_path_count = 0;
 static uint8_t s_current_merkle_root[32];
 static uint8_t s_extranonce[8] = { 0 };
 static uint64_t s_extranonce_counter = 0;
@@ -354,17 +352,10 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             return err;
         }
 
-        err = coinbase_compute_merkle_path(coinbase_txid,
-                                           s_template.txid_hashes,
-                                           s_template.tx_count,
-                                           s_cached_merkle_path,
-                                           &s_cached_merkle_path_count,
-                                           s_current_merkle_root);
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG, "Failed computing Merkle path");
-            gbt_stop_longpoll_task();
-            return err;
-        }
+        coinbase_update_merkle_root(coinbase_txid,
+                                    s_template.merkle_path,
+                                    s_template.merkle_path_count,
+                                    s_current_merkle_root);
 
         // Notify long-poll task of new longpollid
         if (s_template.longpollid[0] != '\0') {

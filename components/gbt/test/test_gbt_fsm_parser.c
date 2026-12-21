@@ -3,6 +3,7 @@
 #include <stdlib.h>
 #include "unity.h"
 #include "gbt_fsm_parser.h"
+#include "utils.h"
 
 static const char s_sample_gbt_json[] =
 "{\n"
@@ -43,7 +44,6 @@ TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
 {
     gbt_template_t tmpl = {
         .raw_tx_cap = 16 * 1024,
-        .tx_cap = 16
     };
     esp_err_t err = gbt_template_init(&tmpl);
     TEST_ASSERT_EQUAL(ESP_OK, err);
@@ -66,8 +66,7 @@ TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
 
     TEST_ASSERT_EQUAL(1, tmpl.tx_count);
     TEST_ASSERT_EQUAL(77, tmpl.raw_tx_len);
-    TEST_ASSERT_EQUAL(0, tmpl.tx_offsets[0]);
-    TEST_ASSERT_EQUAL(77, tmpl.tx_lengths[0]);
+    TEST_ASSERT_EQUAL(1, tmpl.merkle_path_count);
 
     // Verify first 4 bytes of tx data are version 2: 02 00 00 00
     TEST_ASSERT_EQUAL_HEX8(0x02, tmpl.raw_tx_data[0]);
@@ -75,12 +74,11 @@ TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
     TEST_ASSERT_EQUAL_HEX8(0x00, tmpl.raw_tx_data[2]);
     TEST_ASSERT_EQUAL_HEX8(0x00, tmpl.raw_tx_data[3]);
 
-    // Verify txid is stored in internal byte order (reversed from RPC display hex)
+    // Verify merkle_path[0] equals the single txid in internal byte order (reversed from RPC display hex)
     // txid: "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b"
-    // Internal first byte is 0x3b, second is 0xa3, last is 0x4a
-    TEST_ASSERT_EQUAL_HEX8(0x3b, tmpl.txid_hashes[0]);
-    TEST_ASSERT_EQUAL_HEX8(0xa3, tmpl.txid_hashes[1]);
-    TEST_ASSERT_EQUAL_HEX8(0x4a, tmpl.txid_hashes[31]);
+    TEST_ASSERT_EQUAL_HEX8(0x3b, tmpl.merkle_path[0][0]);
+    TEST_ASSERT_EQUAL_HEX8(0xa3, tmpl.merkle_path[0][1]);
+    TEST_ASSERT_EQUAL_HEX8(0x4a, tmpl.merkle_path[0][31]);
 
     gbt_template_free(&tmpl);
 }
@@ -89,7 +87,6 @@ TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "
 {
     gbt_template_t tmpl = {
         .raw_tx_cap = 16 * 1024,
-        .tx_cap = 16
     };
     esp_err_t err = gbt_template_init(&tmpl);
     TEST_ASSERT_EQUAL(ESP_OK, err);
@@ -117,13 +114,14 @@ TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "
 
     TEST_ASSERT_EQUAL(1, tmpl.tx_count);
     TEST_ASSERT_EQUAL(77, tmpl.raw_tx_len);
-    TEST_ASSERT_EQUAL_HEX8(0x3b, tmpl.txid_hashes[0]);
-    TEST_ASSERT_EQUAL_HEX8(0x4a, tmpl.txid_hashes[31]);
+    TEST_ASSERT_EQUAL(1, tmpl.merkle_path_count);
+    TEST_ASSERT_EQUAL_HEX8(0x3b, tmpl.merkle_path[0][0]);
+    TEST_ASSERT_EQUAL_HEX8(0x4a, tmpl.merkle_path[0][31]);
 
     gbt_template_free(&tmpl);
 }
 
-TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays and empty block", "[gbt_fsm]")
+TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays compute streaming merkle path", "[gbt_fsm]")
 {
     static const char multi_tx_json[] =
         "{"
@@ -142,7 +140,6 @@ TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays and empty 
 
     gbt_template_t tmpl = {
         .raw_tx_cap = 4096,
-        .tx_cap = 16
     };
     TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
 
@@ -154,13 +151,21 @@ TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays and empty 
     TEST_ASSERT_EQUAL_UINT64(312500500ULL, tmpl.coinbase_value);
     TEST_ASSERT_EQUAL(2, tmpl.tx_count);
     TEST_ASSERT_EQUAL(10, tmpl.raw_tx_len);
-    TEST_ASSERT_EQUAL(0, tmpl.tx_offsets[0]);
-    TEST_ASSERT_EQUAL(4, tmpl.tx_lengths[0]);
-    TEST_ASSERT_EQUAL(4, tmpl.tx_offsets[1]);
-    TEST_ASSERT_EQUAL(6, tmpl.tx_lengths[1]);
-    TEST_ASSERT_EQUAL_HEX8(0xaa, tmpl.txid_hashes[0]);
-    TEST_ASSERT_EQUAL_HEX8(0xcc, tmpl.txid_hashes[32]);
-    TEST_ASSERT_EQUAL_HEX8(0xbb, tmpl.txid_hashes[63]);
+    TEST_ASSERT_EQUAL(2, tmpl.merkle_path_count);
+
+    // merkle_path[0] is tx[0] reversed: 0xaa, 0x00, ...
+    TEST_ASSERT_EQUAL_HEX8(0xaa, tmpl.merkle_path[0][0]);
+    // merkle_path[1] is double_sha256(tx[1] || tx[1]) since 3 total leaves (coinbase, tx0, tx1)
+    uint8_t tx1_bin[32] = { 0 };
+    tx1_bin[0] = 0xcc;
+    tx1_bin[31] = 0xbb;
+    uint8_t pair[64];
+    memcpy(pair, tx1_bin, 32);
+    memcpy(pair + 32, tx1_bin, 32);
+    uint8_t expected_path1[32];
+    double_sha256_bin(pair, sizeof(pair), expected_path1);
+    TEST_ASSERT_EQUAL_MEMORY(expected_path1, tmpl.merkle_path[1], 32);
+
     TEST_ASSERT_EQUAL_HEX8(0xde, tmpl.raw_tx_data[4]);
     TEST_ASSERT_EQUAL_HEX8(0xfe, tmpl.raw_tx_data[9]);
 
@@ -174,7 +179,6 @@ TEST_CASE("GBT FSM Parser - JSON-RPC error object fails cleanly", "[gbt_fsm]")
 
     gbt_template_t tmpl = {
         .raw_tx_cap = 4096,
-        .tx_cap = 16
     };
     TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
 

@@ -279,3 +279,45 @@ TEST_CASE("Coinbase serialize block header matches mining_nonce_hash wire format
     TEST_ASSERT_EQUAL_MEMORY(hash_direct, hash_from_func, 32);
 }
 
+TEST_CASE("Streaming Merkle branch matches batch coinbase_compute_merkle_path for N=0..65", "[coinbase_builder]")
+{
+    uint8_t coinbase_txid[32];
+    for (int i = 0; i < 32; i++) {
+        coinbase_txid[i] = (uint8_t)(0xA0 + i);
+    }
+
+    uint8_t tx_hashes[65 * 32];
+    for (size_t t = 0; t < 65; t++) {
+        for (size_t b = 0; b < 32; b++) {
+            tx_hashes[t * 32 + b] = (uint8_t)((t * 37 + b * 13 + 7) & 0xFF);
+        }
+    }
+
+    for (size_t n = 0; n <= 65; n++) {
+        uint8_t batch_path[COINBASE_MAX_MERKLE_BRANCHES][32];
+        size_t batch_path_count = 0;
+        uint8_t batch_root[32];
+        TEST_ASSERT_EQUAL(ESP_OK, coinbase_compute_merkle_path(
+            coinbase_txid, tx_hashes, n, batch_path, &batch_path_count, batch_root));
+
+        coinbase_merkle_stream_t stream;
+        coinbase_merkle_stream_init(&stream);
+        for (size_t t = 0; t < n; t++) {
+            TEST_ASSERT_EQUAL(ESP_OK, coinbase_merkle_stream_push_txid(&stream, tx_hashes + t * 32));
+        }
+
+        uint8_t stream_path[COINBASE_MAX_MERKLE_BRANCHES][32];
+        size_t stream_path_count = 0;
+        coinbase_merkle_stream_finish(&stream, stream_path, &stream_path_count);
+
+        TEST_ASSERT_EQUAL_UINT32(batch_path_count, stream_path_count);
+        for (size_t lvl = 0; lvl < batch_path_count; lvl++) {
+            TEST_ASSERT_EQUAL_MEMORY(batch_path[lvl], stream_path[lvl], 32);
+        }
+
+        uint8_t stream_root[32];
+        coinbase_update_merkle_root(coinbase_txid, stream_path, stream_path_count, stream_root);
+        TEST_ASSERT_EQUAL_MEMORY(batch_root, stream_root, 32);
+    }
+}
+

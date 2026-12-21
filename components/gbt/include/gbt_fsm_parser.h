@@ -5,13 +5,13 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "esp_err.h"
+#include "coinbase_builder.h"
 
 #ifdef __cplusplus
 extern "C" {
 #endif
 
 #define GBT_MAX_RAW_TX_BYTES    (3800000)   // 3.8 MB buffer in PSRAM
-#define GBT_MAX_TX_COUNT        (4096)      // Up to 4,096 transactions in a block
 #define GBT_ENVELOPE_BUF_SIZE   (16384)     // 16 KB buffer for outer JSON envelope (without transactions)
 #define GBT_PREV_HASH_HEX_LEN   (65)
 #define GBT_COMMITMENT_HEX_LEN  (96)
@@ -27,17 +27,16 @@ typedef struct {
     char default_witness_commitment[GBT_COMMITMENT_HEX_LEN];
     char longpollid[GBT_LONGPOLLID_MAX_LEN];
 
-    // Static PSRAM buffers
+    // Static PSRAM buffer for raw serialized transactions (required by submitblock)
     uint8_t *raw_tx_data;
     size_t raw_tx_len;
     size_t raw_tx_cap;
-
-    uint8_t *txid_hashes;       // 32 bytes per tx (little-endian internal byte order)
     size_t tx_count;
-    size_t tx_cap;
 
-    uint32_t *tx_offsets;
-    uint32_t *tx_lengths;
+    // Streaming O(log N) Merkle branch computed on-the-fly during parsing
+    coinbase_merkle_stream_t merkle_stream;
+    uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32];
+    size_t merkle_path_count;
 
     // Reusable buffer for outer JSON envelope (with "transactions":[] spliced)
     char *envelope_buf;
@@ -78,13 +77,11 @@ typedef struct {
     size_t key_len;
 
     // Transaction array/object tracking
-    int tx_array_depth;
     int tx_obj_depth;
     int tx_skip_depth;
     bool tx_in_string;
     bool tx_escape_next;
     int active_tx_key;
-    size_t current_tx_start_offset;
 
     // Streaming hex decode for tx "data"
     bool in_tx_data;
@@ -125,9 +122,10 @@ void gbt_fsm_parser_init(gbt_fsm_parser_t *parser);
 
 /**
  * Feed a chunk of incoming JSON bytes into the hybrid streaming parser.
- * Streams "transactions" ("data" and "txid") directly into PSRAM buffers,
- * splices "transactions":[] into the outer JSON envelope, and parses the
- * outer envelope with yyjson once the root JSON object completes.
+ * Streams "transactions" ("data" directly into PSRAM and "txid" into the
+ * streaming Merkle branch accumulator), splices "transactions":[] into the
+ * outer JSON envelope, and parses the outer envelope with yyjson once the
+ * root JSON object completes.
  */
 esp_err_t gbt_fsm_parser_feed(gbt_fsm_parser_t *parser,
                              gbt_template_t *tmpl,

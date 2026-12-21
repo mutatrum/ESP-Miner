@@ -528,6 +528,96 @@ esp_err_t coinbase_compute_merkle_path(const uint8_t coinbase_txid[32],
     return ESP_OK;
 }
 
+void coinbase_merkle_stream_init(coinbase_merkle_stream_t *stream)
+{
+    if (!stream) {
+        return;
+    }
+    memset(stream, 0, sizeof(*stream));
+}
+
+esp_err_t coinbase_merkle_stream_push_txid(coinbase_merkle_stream_t *stream,
+                                           const uint8_t txid[32])
+{
+    if (!stream || !txid || stream->finalized) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (stream->subtree_level >= COINBASE_MAX_MERKLE_BRANCHES) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    uint8_t h[32];
+    memcpy(h, txid, 32);
+
+    size_t rel = stream->subtree_count;
+    size_t level = 0;
+    while ((rel & (1U << level)) != 0) {
+        uint8_t pair[64];
+        memcpy(pair, stream->stack[level], 32);
+        memcpy(pair + 32, h, 32);
+        double_sha256_bin(pair, sizeof(pair), h);
+        level++;
+    }
+
+    memcpy(stream->stack[level], h, 32);
+    stream->subtree_count++;
+
+    if (stream->subtree_count == ((size_t)1U << stream->subtree_level)) {
+        memcpy(stream->merkle_path[stream->path_count], h, 32);
+        stream->path_count++;
+        stream->subtree_level++;
+        stream->subtree_count = 0;
+    }
+
+    return ESP_OK;
+}
+
+void coinbase_merkle_stream_finish(coinbase_merkle_stream_t *stream,
+                                   uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
+                                   size_t *merkle_path_count)
+{
+    if (!stream) {
+        return;
+    }
+
+    if (!stream->finalized && stream->subtree_count > 0 &&
+        stream->path_count < COINBASE_MAX_MERKLE_BRANCHES) {
+        size_t rel = stream->subtree_count;
+        size_t b = 0;
+        while (((rel >> b) & 1U) == 0) {
+            b++;
+        }
+
+        uint8_t h[32];
+        memcpy(h, stream->stack[b], 32);
+
+        for (size_t level = b; level < stream->subtree_level; level++) {
+            uint8_t pair[64];
+            if (level > b && ((rel >> level) & 1U) != 0) {
+                memcpy(pair, stream->stack[level], 32);
+                memcpy(pair + 32, h, 32);
+            } else {
+                memcpy(pair, h, 32);
+                memcpy(pair + 32, h, 32);
+            }
+            double_sha256_bin(pair, sizeof(pair), h);
+        }
+
+        memcpy(stream->merkle_path[stream->path_count], h, 32);
+        stream->path_count++;
+        stream->subtree_count = 0;
+    }
+
+    stream->finalized = true;
+
+    if (merkle_path && stream->path_count > 0) {
+        memcpy(merkle_path, stream->merkle_path, stream->path_count * 32);
+    }
+    if (merkle_path_count) {
+        *merkle_path_count = stream->path_count;
+    }
+}
+
 void coinbase_update_merkle_root(const uint8_t new_coinbase_txid[32],
                                  const uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
                                  size_t merkle_path_count,

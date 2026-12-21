@@ -69,6 +69,40 @@ esp_err_t coinbase_compute_merkle_path(const uint8_t coinbase_txid[32],
                                        uint8_t merkle_root[32]);
 
 /**
+ * Streaming O(log N) Merkle branch accumulator for leaf 0 (coinbase).
+ * Computes the coinbase Merkle branch incrementally as template txids arrive,
+ * without storing the full list of transaction hashes.
+ */
+typedef struct {
+    uint8_t stack[COINBASE_MAX_MERKLE_BRANCHES][32];
+    uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32];
+    size_t subtree_level;
+    size_t subtree_count;
+    size_t path_count;
+    bool finalized;
+} coinbase_merkle_stream_t;
+
+/**
+ * Initialize a streaming Merkle branch accumulator before pushing template txids.
+ */
+void coinbase_merkle_stream_init(coinbase_merkle_stream_t *stream);
+
+/**
+ * Push a single non-coinbase transaction hash (32-byte internal byte order)
+ * into the streaming Merkle branch accumulator.
+ */
+esp_err_t coinbase_merkle_stream_push_txid(coinbase_merkle_stream_t *stream,
+                                           const uint8_t txid[32]);
+
+/**
+ * Finalize the streaming Merkle branch accumulator after the last template txid.
+ * Outputs the Coinbase Merkle branch (merkle_path and merkle_path_count).
+ */
+void coinbase_merkle_stream_finish(coinbase_merkle_stream_t *stream,
+                                   uint8_t merkle_path[COINBASE_MAX_MERKLE_BRANCHES][32],
+                                   size_t *merkle_path_count);
+
+/**
  * Fast extranonce roll: updates Merkle root using the cached Coinbase Merkle branch (< 5 microseconds).
  */
 void coinbase_update_merkle_root(const uint8_t new_coinbase_txid[32],
@@ -77,9 +111,7 @@ void coinbase_update_merkle_root(const uint8_t new_coinbase_txid[32],
                                  uint8_t new_merkle_root[32]);
 
 /**
- * Serialize an 80-byte Bitcoin block header.
- * Note: prev_block_hash and merkle_root from bm_job have 32-bit words reversed;
- * this function reverses words back to canonical Bitcoin header wire format.
+ * Serialize an 80-byte Bitcoin block header from canonical Bitcoin header byte order.
  */
 void coinbase_serialize_block_header(uint32_t version,
                                     const uint8_t prev_block_hash[32],
