@@ -10,8 +10,9 @@
 extern "C" {
 #endif
 
-#define GBT_MAX_RAW_TX_BYTES   (3800000)   // 3.8 MB buffer in PSRAM
+#define GBT_MAX_RAW_TX_BYTES    (3800000)   // 3.8 MB buffer in PSRAM
 #define GBT_MAX_TX_COUNT        (4096)      // Up to 4,096 transactions in a block
+#define GBT_ENVELOPE_BUF_SIZE   (16384)     // 16 KB buffer for outer JSON envelope (without transactions)
 #define GBT_PREV_HASH_HEX_LEN   (65)
 #define GBT_COMMITMENT_HEX_LEN  (96)
 #define GBT_LONGPOLLID_MAX_LEN  (128)
@@ -38,56 +39,62 @@ typedef struct {
     uint32_t *tx_offsets;
     uint32_t *tx_lengths;
 
+    // Reusable buffer for outer JSON envelope (with "transactions":[] spliced)
+    char *envelope_buf;
+    size_t envelope_len;
+    size_t envelope_cap;
+
     bool allocated;
 } gbt_template_t;
 
 typedef enum {
-    GBT_FSM_SEEK_KEY,
-    GBT_FSM_READ_KEY,
-    GBT_FSM_AFTER_KEY,
-    GBT_FSM_PARSE_VALUE,
-    GBT_FSM_SKIP_STRING,
-    GBT_FSM_SKIP_VALUE,
-    GBT_FSM_IN_TX_ARRAY,
-    GBT_FSM_IN_TX_OBJECT,
-    GBT_FSM_TX_READ_KEY,
-    GBT_FSM_TX_AFTER_KEY,
-    GBT_FSM_TX_PARSE_DATA,
-    GBT_FSM_TX_PARSE_TXID,
-    GBT_FSM_TX_SKIP_VALUE,
-} gbt_fsm_state_t;
+    GBT_STREAM_OUTER = 0,
+    GBT_STREAM_WAIT_TX_COLON,
+    GBT_STREAM_WAIT_TX_ARRAY,
+    GBT_STREAM_IN_TX_ARRAY,
+} gbt_stream_mode_t;
+
+typedef enum {
+    GBT_TX_SEEK_KEY = 0,
+    GBT_TX_READ_KEY,
+    GBT_TX_AFTER_KEY,
+    GBT_TX_PARSE_DATA,
+    GBT_TX_PARSE_TXID,
+    GBT_TX_SKIP_VALUE,
+} gbt_tx_state_t;
 
 typedef struct {
-    gbt_fsm_state_t state;
-    gbt_fsm_state_t prev_state;
+    gbt_stream_mode_t mode;
+    gbt_tx_state_t tx_state;
 
-    // Key buffer for tracking key names
-    char key_buf[48];
-    size_t key_len;
-
-    // Value buffer for scalar values
-    char val_buf[140];
-    size_t val_len;
-
-    // Parsing context
+    // Outer JSON tracking
     int brace_depth;
     int bracket_depth;
-    int tx_brace_depth;
-    int skip_depth;
+    bool seen_root_open;
     bool in_string;
     bool escape_next;
+    bool capturing_outer_key;
+    char key_buf[32];
+    size_t key_len;
 
-    // Transaction parsing state
+    // Transaction array/object tracking
+    int tx_array_depth;
+    int tx_obj_depth;
+    int tx_skip_depth;
+    bool tx_in_string;
+    bool tx_escape_next;
+    int active_tx_key;
+    size_t current_tx_start_offset;
+
+    // Streaming hex decode for tx "data"
     bool in_tx_data;
     bool has_carry_nibble;
     uint8_t carry_nibble;
 
+    // Hex capture for tx "txid"
     bool in_tx_txid;
     char txid_hex_buf[65];
     size_t txid_hex_len;
-
-    // Target active key type
-    int active_key_id;
 
     // Overall status
     bool has_error;
@@ -112,13 +119,15 @@ void gbt_template_reset(gbt_template_t *tmpl);
 void gbt_template_free(gbt_template_t *tmpl);
 
 /**
- * Initialize FSM parser state.
+ * Initialize hybrid streaming parser state.
  */
 void gbt_fsm_parser_init(gbt_fsm_parser_t *parser);
 
 /**
- * Feed a chunk of incoming JSON bytes into the streaming FSM.
- * Converts hex to binary in-flight directly into tmpl->raw_tx_data.
+ * Feed a chunk of incoming JSON bytes into the hybrid streaming parser.
+ * Streams "transactions" ("data" and "txid") directly into PSRAM buffers,
+ * splices "transactions":[] into the outer JSON envelope, and parses the
+ * outer envelope with yyjson once the root JSON object completes.
  */
 esp_err_t gbt_fsm_parser_feed(gbt_fsm_parser_t *parser,
                              gbt_template_t *tmpl,

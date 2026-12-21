@@ -122,3 +122,68 @@ TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "
 
     gbt_template_free(&tmpl);
 }
+
+TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays and empty block", "[gbt_fsm]")
+{
+    static const char multi_tx_json[] =
+        "{"
+        "\"result\":{"
+        "\"version\":536870912,"
+        "\"previousblockhash\":\"000000000000000000021b7787bf4c2c01fa9596ddc81e9fcf08f88bb8ef8f87\","
+        "\"transactions\":["
+        "{\"data\":\"01020304\",\"txid\":\"00000000000000000000000000000000000000000000000000000000000000aa\",\"depends\":[],\"fee\":100},"
+        "{\"depends\":[1],\"txid\":\"bb000000000000000000000000000000000000000000000000000000000000cc\",\"data\":\"deadbeefcafe\"}"
+        "],"
+        "\"coinbasevalue\":312500500,"
+        "\"curtime\":1726870600,"
+        "\"bits\":\"1702b861\","
+        "\"height\":840001"
+        "},\"error\":null,\"id\":\"gbt\"}";
+
+    gbt_template_t tmpl = {
+        .raw_tx_cap = 4096,
+        .tx_cap = 16
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
+
+    gbt_fsm_parser_t parser;
+    gbt_fsm_parser_init(&parser);
+    TEST_ASSERT_EQUAL(ESP_OK, gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)multi_tx_json, strlen(multi_tx_json)));
+
+    TEST_ASSERT_EQUAL_UINT32(840001, tmpl.height);
+    TEST_ASSERT_EQUAL_UINT64(312500500ULL, tmpl.coinbase_value);
+    TEST_ASSERT_EQUAL(2, tmpl.tx_count);
+    TEST_ASSERT_EQUAL(10, tmpl.raw_tx_len);
+    TEST_ASSERT_EQUAL(0, tmpl.tx_offsets[0]);
+    TEST_ASSERT_EQUAL(4, tmpl.tx_lengths[0]);
+    TEST_ASSERT_EQUAL(4, tmpl.tx_offsets[1]);
+    TEST_ASSERT_EQUAL(6, tmpl.tx_lengths[1]);
+    TEST_ASSERT_EQUAL_HEX8(0xaa, tmpl.txid_hashes[0]);
+    TEST_ASSERT_EQUAL_HEX8(0xcc, tmpl.txid_hashes[32]);
+    TEST_ASSERT_EQUAL_HEX8(0xbb, tmpl.txid_hashes[63]);
+    TEST_ASSERT_EQUAL_HEX8(0xde, tmpl.raw_tx_data[4]);
+    TEST_ASSERT_EQUAL_HEX8(0xfe, tmpl.raw_tx_data[9]);
+
+    gbt_template_free(&tmpl);
+}
+
+TEST_CASE("GBT FSM Parser - JSON-RPC error object fails cleanly", "[gbt_fsm]")
+{
+    static const char rpc_err_json[] =
+        "{\"result\":null,\"error\":{\"code\":-10,\"message\":\"Bitcoin is downloading blocks...\"},\"id\":\"gbt\"}";
+
+    gbt_template_t tmpl = {
+        .raw_tx_cap = 4096,
+        .tx_cap = 16
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
+
+    gbt_fsm_parser_t parser;
+    gbt_fsm_parser_init(&parser);
+    esp_err_t err = gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)rpc_err_json, strlen(rpc_err_json));
+    TEST_ASSERT_EQUAL(ESP_FAIL, err);
+    TEST_ASSERT_TRUE(parser.has_error);
+    TEST_ASSERT_EQUAL_STRING("Bitcoin is downloading blocks...", parser.error_msg);
+
+    gbt_template_free(&tmpl);
+}

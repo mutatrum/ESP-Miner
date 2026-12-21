@@ -9,5 +9,6 @@ INCLUDE_DIRS
 REQUIRES
     "mining_job"
     "stratum"
+    "yyjson"
     "esp_psram"
 )
