@@ -66,9 +66,13 @@ static esp_err_t parse_envelope_yyjson(gbt_parser_t *parser, gbt_template_t *tmp
         return ESP_FAIL;
     }
 
-    // Support both JSON-RPC envelope {"result": {...}} and direct template object
-    yyjson_val *res = yyjson_obj_get(root, "result");
-    yyjson_val *obj = (res && yyjson_is_obj(res)) ? res : root;
+    yyjson_val *obj = yyjson_obj_get(root, "result");
+    if (!obj || !yyjson_is_obj(obj)) {
+        yyjson_doc_free(doc);
+        parser->has_error = true;
+        strlcpy(parser->error_msg, "GBT JSON missing result object", sizeof(parser->error_msg));
+        return ESP_FAIL;
+    }
 
     yyjson_val *v;
     if ((v = yyjson_obj_get(obj, "version")) && yyjson_is_uint(v)) {
@@ -423,8 +427,8 @@ esp_err_t gbt_parser_feed(gbt_parser_t *parser,
             if (c == '"') {
                 parser->in_string = true;
                 parser->escape_next = false;
-                // Only intercept "transactions" at top-level or inside "result" object
-                if (parser->bracket_depth == 0 && (parser->brace_depth == 1 || parser->brace_depth == 2)) {
+                // Only intercept "transactions" inside the "result" object
+                if (parser->bracket_depth == 0 && parser->brace_depth == 2) {
                     parser->capturing_outer_key = true;
                     parser->key_len = 0;
                 } else {

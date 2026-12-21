@@ -191,3 +191,21 @@ TEST_CASE("GBT Parser - JSON-RPC error object fails cleanly", "[gbt_parser]")
 
     gbt_template_free(&tmpl);
 }
+
+TEST_CASE("GBT Parser - missing or null result object fails cleanly", "[gbt_parser]")
+{
+    static const char null_result_json[] = "{\"result\":null,\"error\":null,\"id\":\"gbt\"}";
+
+    gbt_template_t tmpl = {
+        .raw_tx_cap = 4096,
+    };
+    TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
+
+    gbt_parser_t parser;
+    gbt_parser_init(&parser);
+    esp_err_t err = gbt_parser_feed(&parser, &tmpl, (const uint8_t *)null_result_json, strlen(null_result_json));
+    TEST_ASSERT_EQUAL(ESP_FAIL, err);
+    TEST_ASSERT_TRUE(parser.has_error);
+
+    gbt_template_free(&tmpl);
+}
