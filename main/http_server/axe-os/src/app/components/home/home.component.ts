@@ -1059,6 +1059,8 @@ export class HomeComponent implements OnInit, OnDestroy {
         if (activeProtocol === 'SV2') {
           const channelType = isCurrentlyFallback ? info.fallbackStratumV2ChannelType : info.stratumV2ChannelType;
           this.activePoolProtocol = channelType === 'standard' ? 'SV2 Standard Channel' : 'SV2 Extended Channel';
+        } else if (activeProtocol === 'GBT') {
+          this.activePoolProtocol = 'GetBlockTemplate (GBT)';
         } else {
           this.activePoolProtocol = 'SV1';
         }

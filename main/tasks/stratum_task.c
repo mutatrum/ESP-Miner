@@ -31,8 +31,10 @@ void stratum_abort_pool(uint16_t pool_idx)
     s_should_reconnect[pool_idx] = true;
     const stratum_driver_t *v1 = stratum_get_driver(STRATUM_PROTOCOL_V1);
     const stratum_driver_t *v2 = stratum_get_driver(STRATUM_PROTOCOL_V2);
+    const stratum_driver_t *gbt = stratum_get_driver(STRATUM_PROTOCOL_GBT);
     if (v1 && v1->abort_connection) v1->abort_connection(pool_idx);
     if (v2 && v2->abort_connection) v2->abort_connection(pool_idx);
+    if (gbt && gbt->abort_connection) gbt->abort_connection(pool_idx);
     if (s_fallback_task_handle && s_global_state && pool_idx == s_global_state->SYSTEM_MODULE.secondary_pool_index) {
         xTaskNotifyGive(s_fallback_task_handle);
     }
@@ -111,6 +113,10 @@ static esp_err_t run_pool_session(GlobalState *gs, uint16_t pool_idx)
     }
 
     s_should_reconnect[pool_idx] = false;
+
+    if (pool->protocol == STRATUM_PROTOCOL_GBT) {
+        return driver->run(gs, pool_idx, NULL);
+    }
 
     // Prefer IPv6 for hostnames with an AAAA record the device can reach, unless
     // IPv4 recently worked after IPv6 failed for this pool.

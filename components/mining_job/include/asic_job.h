@@ -12,6 +12,7 @@ typedef enum {
     JOB_TYPE_V1 = 0,
     JOB_TYPE_SV2_STANDARD,
     JOB_TYPE_SV2_EXTENDED,
+    JOB_TYPE_GBT,
 } mining_job_source_t;
 
 /* Hash arrays use Bitcoin header byte order; integers use host byte order.

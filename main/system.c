@@ -81,6 +81,8 @@ static void parse_pool_config_json(const char *json_str, PoolConfig *cfg, int in
     cfg->sv2_channel_type = SV2_CHANNEL_EXTENDED;
     cfg->sv2_authority_pubkey = strdup("");
     cfg->sv2_require_auth = false;
+    cfg->payout_address = strdup("");
+    cfg->miner_tag = strdup("");
 
     if (!json_str || strlen(json_str) == 0) {
         return;
@@ -170,6 +172,18 @@ static void parse_pool_config_json(const char *json_str, PoolConfig *cfg, int in
         cfg->sv2_require_auth = cJSON_IsTrue(item) || (cJSON_IsNumber(item) && item->valueint != 0);
     }
 
+    item = cJSON_GetObjectItem(root, "payoutAddress");
+    if (item && cJSON_IsString(item)) {
+        free(cfg->payout_address);
+        cfg->payout_address = strdup(item->valuestring);
+    }
+
+    item = cJSON_GetObjectItem(root, "minerTag");
+    if (item && cJSON_IsString(item)) {
+        free(cfg->miner_tag);
+        cfg->miner_tag = strdup(item->valuestring);
+    }
+
     cJSON_Delete(root);
 }
 
@@ -246,6 +260,8 @@ void SYSTEM_init_system(GlobalState * GLOBAL_STATE)
         module->pools[i].pass = NULL;
         module->pools[i].cert = NULL;
         module->pools[i].sv2_authority_pubkey = NULL;
+        module->pools[i].payout_address = NULL;
+        module->pools[i].miner_tag = NULL;
         POOL_reset_session(GLOBAL_STATE, i);
         SYSTEM_load_pool_from_nvs(GLOBAL_STATE, i, NULL);
     }
@@ -460,9 +476,11 @@ void SYSTEM_decode_and_apply_coinbase(GlobalState * GLOBAL_STATE, const miner_jo
         }
     }
 
-    // Direct Merkle Root jobs (e.g. SV2 Standard) don't carry coinbase parts
-    if (job->type == JOB_TYPE_SV2_STANDARD) {
-        GLOBAL_STATE->block_height = 0;
+    // Direct Merkle Root jobs (e.g. SV2 Standard, GBT) don't carry coinbase parts
+    if (job->type == JOB_TYPE_SV2_STANDARD || job->type == JOB_TYPE_GBT) {
+        if (job->type == JOB_TYPE_SV2_STANDARD) {
+            GLOBAL_STATE->block_height = 0;
+        }
         SYSTEM_reset_coinbase_ui_state(GLOBAL_STATE);
         return;
     }
@@ -730,6 +748,15 @@ static bool pool_config_needs_reconnect(const PoolConfig *old_cfg, const PoolCon
             }
             return false;
 
+        case STRATUM_PROTOCOL_GBT:
+            if (!pool_str_equal(old_cfg->user, new_cfg->user) ||
+                !pool_str_equal(old_cfg->pass, new_cfg->pass) ||
+                !pool_str_equal(old_cfg->payout_address, new_cfg->payout_address) ||
+                !pool_str_equal(old_cfg->miner_tag, new_cfg->miner_tag)) {
+                return true;
+            }
+            return false;
+
         default:
             return true;
     }
@@ -742,6 +769,8 @@ static void free_pool_config(PoolConfig *cfg) {
     free(cfg->pass);
     free(cfg->cert);
     free(cfg->sv2_authority_pubkey);
+    free(cfg->payout_address);
+    free(cfg->miner_tag);
     memset(cfg, 0, sizeof(*cfg));
 }
 
