@@ -2,7 +2,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "unity.h"
-#include "gbt_fsm_parser.h"
+#include "gbt_parser.h"
 #include "utils.h"
 
 static const char s_sample_gbt_json[] =
@@ -40,7 +40,7 @@ static const char s_sample_gbt_json[] =
 "  \"id\": 1\n"
 "}\n";
 
-TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
+TEST_CASE("GBT Parser - full JSON in single feed", "[gbt_parser]")
 {
     gbt_template_t tmpl = {
         .raw_tx_cap = 16 * 1024,
@@ -48,11 +48,11 @@ TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
     esp_err_t err = gbt_template_init(&tmpl);
     TEST_ASSERT_EQUAL(ESP_OK, err);
 
-    gbt_fsm_parser_t parser;
-    gbt_fsm_parser_init(&parser);
+    gbt_parser_t parser;
+    gbt_parser_init(&parser);
 
     size_t json_len = strlen(s_sample_gbt_json);
-    err = gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)s_sample_gbt_json, json_len);
+    err = gbt_parser_feed(&parser, &tmpl, (const uint8_t *)s_sample_gbt_json, json_len);
     TEST_ASSERT_EQUAL(ESP_OK, err);
 
     TEST_ASSERT_EQUAL_UINT32(536870912, tmpl.version);
@@ -83,7 +83,7 @@ TEST_CASE("GBT FSM Parser - full JSON in single feed", "[gbt_fsm]")
     gbt_template_free(&tmpl);
 }
 
-TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "[gbt_fsm]")
+TEST_CASE("GBT Parser - streaming in tiny chunks across token boundaries", "[gbt_parser]")
 {
     gbt_template_t tmpl = {
         .raw_tx_cap = 16 * 1024,
@@ -91,15 +91,15 @@ TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "
     esp_err_t err = gbt_template_init(&tmpl);
     TEST_ASSERT_EQUAL(ESP_OK, err);
 
-    gbt_fsm_parser_t parser;
-    gbt_fsm_parser_init(&parser);
+    gbt_parser_t parser;
+    gbt_parser_init(&parser);
 
     size_t json_len = strlen(s_sample_gbt_json);
     const size_t chunk_size = 7; // prime number to force splits across all possible byte alignments
 
     for (size_t offset = 0; offset < json_len; offset += chunk_size) {
         size_t len = (offset + chunk_size <= json_len) ? chunk_size : (json_len - offset);
-        err = gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)(s_sample_gbt_json + offset), len);
+        err = gbt_parser_feed(&parser, &tmpl, (const uint8_t *)(s_sample_gbt_json + offset), len);
         TEST_ASSERT_EQUAL(ESP_OK, err);
     }
 
@@ -121,7 +121,7 @@ TEST_CASE("GBT FSM Parser - streaming in tiny chunks across token boundaries", "
     gbt_template_free(&tmpl);
 }
 
-TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays compute streaming merkle path", "[gbt_fsm]")
+TEST_CASE("GBT Parser - multiple transactions with depends arrays compute streaming merkle path", "[gbt_parser]")
 {
     static const char multi_tx_json[] =
         "{"
@@ -143,9 +143,9 @@ TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays compute st
     };
     TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
 
-    gbt_fsm_parser_t parser;
-    gbt_fsm_parser_init(&parser);
-    TEST_ASSERT_EQUAL(ESP_OK, gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)multi_tx_json, strlen(multi_tx_json)));
+    gbt_parser_t parser;
+    gbt_parser_init(&parser);
+    TEST_ASSERT_EQUAL(ESP_OK, gbt_parser_feed(&parser, &tmpl, (const uint8_t *)multi_tx_json, strlen(multi_tx_json)));
 
     TEST_ASSERT_EQUAL_UINT32(840001, tmpl.height);
     TEST_ASSERT_EQUAL_UINT64(312500500ULL, tmpl.coinbase_value);
@@ -172,7 +172,7 @@ TEST_CASE("GBT FSM Parser - multiple transactions with depends arrays compute st
     gbt_template_free(&tmpl);
 }
 
-TEST_CASE("GBT FSM Parser - JSON-RPC error object fails cleanly", "[gbt_fsm]")
+TEST_CASE("GBT Parser - JSON-RPC error object fails cleanly", "[gbt_parser]")
 {
     static const char rpc_err_json[] =
         "{\"result\":null,\"error\":{\"code\":-10,\"message\":\"Bitcoin is downloading blocks...\"},\"id\":\"gbt\"}";
@@ -182,9 +182,9 @@ TEST_CASE("GBT FSM Parser - JSON-RPC error object fails cleanly", "[gbt_fsm]")
     };
     TEST_ASSERT_EQUAL(ESP_OK, gbt_template_init(&tmpl));
 
-    gbt_fsm_parser_t parser;
-    gbt_fsm_parser_init(&parser);
-    esp_err_t err = gbt_fsm_parser_feed(&parser, &tmpl, (const uint8_t *)rpc_err_json, strlen(rpc_err_json));
+    gbt_parser_t parser;
+    gbt_parser_init(&parser);
+    esp_err_t err = gbt_parser_feed(&parser, &tmpl, (const uint8_t *)rpc_err_json, strlen(rpc_err_json));
     TEST_ASSERT_EQUAL(ESP_FAIL, err);
     TEST_ASSERT_TRUE(parser.has_error);
     TEST_ASSERT_EQUAL_STRING("Bitcoin is downloading blocks...", parser.error_msg);

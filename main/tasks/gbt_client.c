@@ -9,8 +9,10 @@
 #include <sys/socket.h>
 
 #include "esp_check.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
+#include "esp_psram.h"
 #include "esp_random.h"
 #include "esp_timer.h"
 #include "freertos/FreeRTOS.h"
@@ -18,7 +20,7 @@
 #include "yyjson.h"
 
 #include "coinbase_builder.h"
-#include "gbt_fsm_parser.h"
+#include "gbt_parser.h"
 #include "global_state.h"
 #include "miner_job.h"
 #include "mining.h"
@@ -30,7 +32,7 @@
 
 static const char *TAG = "gbt_client";
 
-#define GBT_HTTP_READ_CHUNK_SIZE    (2048)
+#define GBT_HTTP_READ_CHUNK_SIZE    (16384)
 #define GBT_RPC_TIMEOUT_MS          (30000)
 #define GBT_SAFETY_FALLBACK_MS      (30000)
 #define GBT_LONGPOLL_TIMEOUT_MS     (65000)
@@ -221,8 +223,20 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         return ESP_ERR_INVALID_ARG;
     }
 
-    // Lazy initialization of 3.75 MB PSRAM buffers
+    // Lazy initialization of GBT PSRAM buffers
     ESP_RETURN_ON_ERROR(gbt_template_init(&s_template), TAG, "allocate GBT PSRAM buffers");
+
+    uint8_t *chunk = esp_psram_is_initialized()
+        ? (uint8_t *)heap_caps_malloc(GBT_HTTP_READ_CHUNK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
+        : NULL;
+    if (!chunk) {
+        chunk = (uint8_t *)malloc(GBT_HTTP_READ_CHUNK_SIZE);
+    }
+    if (!chunk) {
+        ESP_LOGE(TAG, "Failed to allocate GBT HTTP read buffer");
+        POOL_set_connection_info(gs, pool_idx, "GBT: Out of memory");
+        return ESP_ERR_NO_MEM;
+    }
 
     // Spawn background long-poll task if not already running
     if (!s_longpoll_task_handle) {
@@ -233,19 +247,20 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
     format_rpc_url(rpc_url, sizeof(rpc_url), pool->url, pool->port);
 
     const char *gbt_req = "{\"jsonrpc\":\"1.0\",\"id\":\"gbt\",\"method\":\"getblocktemplate\",\"params\":[{\"rules\":[\"segwit\"]}]}";
-    gbt_fsm_parser_t parser;
+    gbt_parser_t parser;
 
     ESP_LOGI(TAG, "Starting GBT mining against node %s (Payout: %s)", rpc_url, pool->payout_address);
 
     while (!stratum_reconnect_requested() && !s_gbt_should_stop) {
         gbt_template_reset(&s_template);
-        gbt_fsm_parser_init(&parser);
+        gbt_parser_init(&parser);
         s_longpoll_interrupted = false;
 
         esp_http_client_config_t config = {
             .url = rpc_url,
             .method = HTTP_METHOD_POST,
             .timeout_ms = GBT_RPC_TIMEOUT_MS,
+            .buffer_size = GBT_HTTP_READ_CHUNK_SIZE,
         };
 
         esp_http_client_handle_t client = esp_http_client_init(&config);
@@ -253,6 +268,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             ESP_LOGE(TAG, "Failed to init HTTP client");
             POOL_set_connection_info(gs, pool_idx, "GBT: Internal error");
             gbt_stop_longpoll_task();
+            free(chunk);
             return ESP_FAIL;
         }
 
@@ -270,6 +286,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             POOL_set_connection_info(gs, pool_idx, "GBT: Connection failed");
             esp_http_client_cleanup(client);
             gbt_stop_longpoll_task();
+            free(chunk);
             return err;
         }
 
@@ -294,16 +311,16 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             esp_http_client_close(client);
             esp_http_client_cleanup(client);
             gbt_stop_longpoll_task();
+            free(chunk);
             return ESP_FAIL;
         }
 
-        // Stream JSON directly into the streaming FSM in 2 KB stack chunks
-        uint8_t chunk[GBT_HTTP_READ_CHUNK_SIZE];
+        // Stream JSON directly into the parser in 16 KB chunks
         int read_len = 0;
-        while ((read_len = esp_http_client_read(client, (char *)chunk, sizeof(chunk))) > 0) {
-            err = gbt_fsm_parser_feed(&parser, &s_template, chunk, (size_t)read_len);
+        while ((read_len = esp_http_client_read(client, (char *)chunk, GBT_HTTP_READ_CHUNK_SIZE)) > 0) {
+            err = gbt_parser_feed(&parser, &s_template, chunk, (size_t)read_len);
             if (err != ESP_OK) {
-                ESP_LOGE(TAG, "Streaming FSM parser error: %s", parser.error_msg);
+                ESP_LOGE(TAG, "GBT parser error: %s", parser.error_msg);
                 break;
             }
         }
@@ -315,6 +332,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
             ESP_LOGE(TAG, "Failed to stream complete GBT template");
             POOL_set_connection_info(gs, pool_idx, "GBT: Parse error");
             gbt_stop_longpoll_task();
+            free(chunk);
             return ESP_FAIL;
         }
 
@@ -349,6 +367,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         if (err != ESP_OK) {
             ESP_LOGE(TAG, "Failed building coinbase tx");
             gbt_stop_longpoll_task();
+            free(chunk);
             return err;
         }
 
@@ -371,6 +390,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
         if (!target_job) {
             ESP_LOGE(TAG, "Failed to obtain job slot for pool %u", pool_idx);
             gbt_stop_longpoll_task();
+            free(chunk);
             return ESP_FAIL;
         }
 
@@ -419,6 +439,7 @@ esp_err_t gbt_run(GlobalState *gs, uint16_t pool_idx, const stratum_connection_i
     }
 
     gbt_stop_longpoll_task();
+    free(chunk);
     return ESP_OK;
 }
 

@@ -1,4 +1,4 @@
-#include "gbt_fsm_parser.h"
+#include "gbt_parser.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -10,7 +10,7 @@
 #include "utils.h"
 #include "yyjson.h"
 
-static const char *TAG = "gbt_fsm_parser";
+static const char *TAG = "gbt_parser";
 
 enum {
     TX_KEY_NONE = 0,
@@ -29,7 +29,7 @@ static void decode_txid_hex_to_internal_bin(const char *hex_str, uint8_t dest[32
     }
 }
 
-static bool envelope_append(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, char c)
+static bool envelope_append(gbt_parser_t *parser, gbt_template_t *tmpl, char c)
 {
     if (!tmpl->envelope_buf || tmpl->envelope_len + 1 >= tmpl->envelope_cap) {
         parser->has_error = true;
@@ -40,7 +40,7 @@ static bool envelope_append(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, char
     return true;
 }
 
-static esp_err_t parse_envelope_yyjson(gbt_fsm_parser_t *parser, gbt_template_t *tmpl)
+static esp_err_t parse_envelope_yyjson(gbt_parser_t *parser, gbt_template_t *tmpl)
 {
     tmpl->envelope_buf[tmpl->envelope_len] = '\0';
 
@@ -186,7 +186,7 @@ void gbt_template_free(gbt_template_t *tmpl)
     tmpl->allocated = false;
 }
 
-void gbt_fsm_parser_init(gbt_fsm_parser_t *parser)
+void gbt_parser_init(gbt_parser_t *parser)
 {
     if (!parser) return;
     memset(parser, 0, sizeof(*parser));
@@ -194,7 +194,7 @@ void gbt_fsm_parser_init(gbt_fsm_parser_t *parser)
     parser->tx_state = GBT_TX_SEEK_KEY;
 }
 
-static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, char c)
+static void feed_tx_array_byte(gbt_parser_t *parser, gbt_template_t *tmpl, char c)
 {
     // Outside any transaction object: look for '{' (new tx) or ']' (end of transactions array)
     if (parser->tx_obj_depth == 0) {
@@ -359,7 +359,7 @@ static void feed_tx_array_byte(gbt_fsm_parser_t *parser, gbt_template_t *tmpl, c
     }
 }
 
-esp_err_t gbt_fsm_parser_feed(gbt_fsm_parser_t *parser,
+esp_err_t gbt_parser_feed(gbt_parser_t *parser,
                              gbt_template_t *tmpl,
                              const uint8_t *chunk,
                              size_t chunk_len)

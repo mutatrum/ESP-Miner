@@ -1,7 +1,7 @@
 idf_component_register(
 SRCS
     "coinbase_builder.c"
-    "gbt_fsm_parser.c"
+    "gbt_parser.c"
 
 INCLUDE_DIRS
     "include"

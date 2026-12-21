@@ -1,5 +1,5 @@
-#ifndef GBT_FSM_PARSER_H_
-#define GBT_FSM_PARSER_H_
+#ifndef GBT_PARSER_H_
+#define GBT_PARSER_H_
 
 #include <stdbool.h>
 #include <stddef.h>
@@ -97,7 +97,7 @@ typedef struct {
     bool has_error;
     char error_msg[64];
     bool template_complete;
-} gbt_fsm_parser_t;
+} gbt_parser_t;
 
 /**
  * Allocate the static PSRAM buffers for the template once.
@@ -118,7 +118,7 @@ void gbt_template_free(gbt_template_t *tmpl);
 /**
  * Initialize hybrid streaming parser state.
  */
-void gbt_fsm_parser_init(gbt_fsm_parser_t *parser);
+void gbt_parser_init(gbt_parser_t *parser);
 
 /**
  * Feed a chunk of incoming JSON bytes into the hybrid streaming parser.
@@ -127,13 +127,13 @@ void gbt_fsm_parser_init(gbt_fsm_parser_t *parser);
  * outer JSON envelope, and parses the outer envelope with yyjson once the
  * root JSON object completes.
  */
-esp_err_t gbt_fsm_parser_feed(gbt_fsm_parser_t *parser,
-                             gbt_template_t *tmpl,
-                             const uint8_t *chunk,
-                             size_t chunk_len);
+esp_err_t gbt_parser_feed(gbt_parser_t *parser,
+                          gbt_template_t *tmpl,
+                          const uint8_t *chunk,
+                          size_t chunk_len);
 
 #ifdef __cplusplus
 }
 #endif
 
-#endif // GBT_FSM_PARSER_H_
+#endif // GBT_PARSER_H_
